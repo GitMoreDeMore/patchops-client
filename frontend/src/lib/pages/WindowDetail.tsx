@@ -131,7 +131,7 @@ export default function WindowDetail({ windowId, onNavigate }: Props) {
       });
       setTaskParams(params);
     } catch {
-      setTaskParams(null);
+      setTaskParams({});
     } finally {
       setLoadingParams(false);
     }

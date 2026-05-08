@@ -4,7 +4,7 @@ vars:
   APP_NAME: patchops
   BIN_DIR: build/bin
   WAILS:
-    sh: GOPATH=$(go env GOPATH) && echo "${GOPATH//\\//}/bin/wails"
+    sh: command -v wails 2>/dev/null || echo "$(go env GOPATH)/bin/wails"
   MINGW: "C:/ProgramData/mingw64/mingw64/bin"
 
 tasks:
@@ -33,12 +33,27 @@ tasks:
   dev:
     desc: Run in development mode (hot-reload frontend + Go backend)
     cmds:
+      - CGO_ENABLED=1 {{.WAILS}} dev
+
+  dev:windows:
+    desc: Run in development mode (Windows — includes MinGW gcc)
+    platforms: [windows]
+    cmds:
       - CGO_ENABLED=1 CC="{{.MINGW}}/gcc.exe" {{.WAILS}} dev
 
   # ─── Build ────────────────────────────────────────────────────────────────────
 
   build:
     desc: Build release binary (frontend + Go, stripped)
+    deps: [frontend:build]
+    env:
+      CGO_ENABLED: "1"
+    cmds:
+      - '{{.WAILS}} build -ldflags "-s -w" -trimpath'
+
+  build:windows:
+    desc: Build release binary (Windows — includes MinGW gcc)
+    platforms: [windows]
     deps: [frontend:build]
     env:
       CGO_ENABLED: "1"
@@ -88,7 +103,7 @@ tasks:
     env:
       CGO_ENABLED: "1"
     cmds:
-      - export PATH="{{.MINGW}}:$PATH" && go build ./...
+      - go build ./...
 
   vet:
     desc: Run go vet
@@ -100,7 +115,7 @@ tasks:
     env:
       CGO_ENABLED: "1"
     cmds:
-      - export PATH="{{.MINGW}}:$PATH" && go test ./...
+      - go test ./...
 
   # ─── Utilities ────────────────────────────────────────────────────────────────
 

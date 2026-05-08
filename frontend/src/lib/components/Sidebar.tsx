@@ -134,8 +134,10 @@ export default function Sidebar({ activeTab, onNavigate, demoMode = false, heade
             <path d="M9 12l2 2 4-4"/>
           </svg>
           {!collapsed && <span className="brand-name">PatchOps</span>}
-          {!collapsed && demoMode && <span className="demo-badge">DEMO</span>}
         </div>
+      )}
+      {demoMode && !collapsed && (
+        <div className="demo-banner">DEMO MODE</div>
       )}
       <ul className="nav-list">
         {items.map((item, idx) => (

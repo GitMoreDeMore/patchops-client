@@ -58,6 +58,7 @@ export default function App() {
   const [autoStartMonitorWindowId, setAutoStartMonitorWindowId] = useState("");
   const [globalNotifs, setGlobalNotifs] = useState<GlobalNotification[]>([]);
   const [isMaximized, setIsMaximized] = useState(false);
+  const [platform, setPlatform] = useState("windows");
   const [detailLabel, setDetailLabel] = useState("");
   const [verbose, setVerbose] = useState(() => localStorage.getItem("verbose_logging") === "true");
 
@@ -95,7 +96,13 @@ export default function App() {
   // Apply dark mode
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
-  }, [dark]);
+    document.documentElement.setAttribute("data-platform", platform);
+  }, [dark, platform]);
+
+  // Detect platform for native window controls
+  useEffect(() => {
+    invoke<string>("GetPlatform").then(setPlatform).catch(() => {});
+  }, []);
 
   // Mount: event listeners + startup checks
   useEffect(() => {
@@ -326,19 +333,20 @@ export default function App() {
   return (
     <div className={`app-layout${resizingSidebar || resizingConsole ? " resizing" : ""}`}>
       <header className="top-bar" onDoubleClick={() => { appWindow.toggleMaximize(); setIsMaximized(m => !m); }}>
-        <div className="top-brand" style={{ width: effectiveSidebarWidth }}>
-          <svg className="brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-            <path d="M9 12l2 2 4-4"/>
-          </svg>
-          {!sidebarCollapsed && <span className="brand-name">PatchOps</span>}
-          {!sidebarCollapsed && demoMode && <span className="demo-badge">DEMO</span>}
-        </div>
+        {platform !== "darwin" && (
+          <div className="top-brand" style={{ width: effectiveSidebarWidth }}>
+            <svg className="brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+              <path d="M9 12l2 2 4-4"/>
+            </svg>
+            {!sidebarCollapsed && <span className="brand-name">PatchOps</span>}
+          </div>
+        )}
         <SearchBar onNavigate={navigate} />
         <div className="top-content">
           <div className="top-left"></div>
           <div className="top-right"></div>
-          <div className="window-controls" onDoubleClick={e => e.stopPropagation()}>
+          {platform === "windows" && <div className="window-controls" onDoubleClick={e => e.stopPropagation()}>
             <button className="wc-btn wc-minimize" onClick={() => appWindow.minimize()} title="Minimize">
               <svg width="10" height="1" viewBox="0 0 10 1"><rect width="10" height="1" fill="currentColor"/></svg>
             </button>
@@ -355,7 +363,7 @@ export default function App() {
             <button className="wc-btn wc-close" onClick={() => appWindow.close()} title="Close">
               <svg width="10" height="10" viewBox="0 0 10 10"><line x1="0" y1="0" x2="10" y2="10" stroke="currentColor" strokeWidth="1.2"/><line x1="10" y1="0" x2="0" y2="10" stroke="currentColor" strokeWidth="1.2"/></svg>
             </button>
-          </div>
+          </div>}
         </div>
       </header>
 
@@ -365,7 +373,7 @@ export default function App() {
             activeTab={PARENT_TAB[activeTab] || activeTab}
             onNavigate={navigate}
             demoMode={demoMode}
-            headerless
+            headerless={platform !== "darwin"}
             collapsed={sidebarCollapsed}
             onToggleCollapse={() => setSidebarCollapsed(c => !c)}
           />

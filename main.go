@@ -2,6 +2,7 @@ package main
 
 import (
 	"embed"
+	"runtime"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -16,13 +17,16 @@ var assets embed.FS
 func main() {
 	app := NewApp()
 
+	// Frameless on Windows (custom title bar), native title bar on macOS
+	frameless := runtime.GOOS == "windows"
+
 	err := wails.Run(&options.App{
 		Title:     "PatchOps",
 		Width:     1200,
 		Height:    800,
 		MinWidth:  800,
 		MinHeight: 600,
-		Frameless:        true,
+		Frameless:        frameless,
 		BackgroundColour: &options.RGBA{R: 17, G: 19, B: 23, A: 255},
 		AssetServer: &assetserver.Options{
 			Assets: assets,

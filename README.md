@@ -15,28 +15,30 @@ A desktop application for AWS patch management — consolidating patch baselines
 
 ## Screenshots
 
-<!-- TODO: Add screenshots -->
-
 | Fleet Dashboard | Compliance View |
 |---|---|
 | ![Fleet Dashboard](docs/screenshots/fleet-dashboard.png) | ![Compliance](docs/screenshots/compliance.png) |
 
-| Maintenance Windows | Server Detail |
+| Maintenance Windows | Window Detail |
 |---|---|
-| ![Maintenance Windows](docs/screenshots/maintenance-windows.png) | ![Server Detail](docs/screenshots/server-detail.png) |
+| ![Maintenance Windows](docs/screenshots/maintenance-windows.png) | ![Window Detail](docs/screenshots/maintenance-window-detail.png) |
 
-| Execution History | Live Monitor |
+| Instance Detail | Execution History |
 |---|---|
-| ![Execution History](docs/screenshots/execution-history.png) | ![Live Monitor](docs/screenshots/live-monitor.png) |
+| ![Instance Detail](docs/screenshots/instance-detail.png) | ![Execution History](docs/screenshots/execution-history.png) |
 
-| Settings | Search |
+| Live Monitor | Settings |
 |---|---|
-| ![Settings](docs/screenshots/settings.png) | ![Search](docs/screenshots/search.png) |
+| ![Live Monitor](docs/screenshots/live-monitor.png) | ![Settings](docs/screenshots/settings.png) |
+
+| Search |
+|---|
+| ![Search](docs/screenshots/search.png) |
 
 ## Features
 
 - **Fleet Dashboard** — summary cards, compliance bar, non-compliant instances, recent executions
-- **Server Detail** — per-instance patch list, compliance status, severity breakdown
+- **Instance Detail** — per-instance patch list, compliance status, severity breakdown
 - **Patch Compliance** — fleet-wide compliance view with filtering (All / Compliant / Non-Compliant)
 - **Maintenance Windows** — window list with task pipeline view (pre-check, patch, post-check) and resource group targets
 - **Patch Baselines** — custom and default baselines with detail view

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	goruntime "runtime"
 	"sync"
 	"time"
 
@@ -79,6 +80,11 @@ func (a *App) shutdown(ctx context.Context) {
 	if a.db != nil {
 		a.db.Close()
 	}
+}
+
+// GetPlatform returns the OS (darwin, windows, linux) so the frontend can adapt.
+func (a *App) GetPlatform() string {
+	return goruntime.GOOS
 }
 
 // emitApiCall sends an api-call event to the frontend console
@@ -439,6 +445,9 @@ func (a *App) ListWindowTasksCached(windowId string) ([]types.WindowTask, error)
 func (a *App) GetWindowTaskParameters(windowId, taskId string) (map[string][]string, error) {
 	if err := a.gateway.Check("SSM", "GetMaintenanceWindowTask"); err != nil {
 		return nil, err
+	}
+	if !a.aws.IsConfigured() {
+		return demoTaskParameters(taskId), nil
 	}
 	ctx := context.Background()
 	result, err := a.aws.SSM().GetMaintenanceWindowTask(ctx, &ssm.GetMaintenanceWindowTaskInput{
@@ -806,5 +815,135 @@ func (a *App) ToggleAction(service, action string, enabled bool) (gateway.Allowe
 
 func (a *App) GetGatewayAuditLog(limit int) ([]gateway.AuditEntry, error) {
 	return a.gateway.GetAuditLog(limit)
+}
+
+// demoTaskParameters returns realistic fake parameters for demo mode tasks.
+func demoTaskParameters(taskId string) map[string][]string {
+	switch taskId {
+	case "wt-prod-001":
+		return map[string][]string{
+			"commands": {
+				"Write-Host 'Starting pre-patch checks...'",
+				"$services = @('W3SVC','MSSQLSERVER','AppPool')",
+				"foreach ($svc in $services) {",
+				"  $s = Get-Service -Name $svc -ErrorAction SilentlyContinue",
+				"  if ($s -and $s.Status -ne 'Running') {",
+				"    Write-Error \"FAIL: Service $svc is not running\"",
+				"    exit 1",
+				"  }",
+				"}",
+				"$disk = Get-WmiObject Win32_LogicalDisk -Filter \"DeviceID='C:'\"",
+				"$freeGB = [math]::Round($disk.FreeSpace/1GB, 2)",
+				"if ($freeGB -lt 5) {",
+				"  Write-Error \"FAIL: Only ${freeGB}GB free on C: (need 5GB minimum)\"",
+				"  exit 1",
+				"}",
+				"Write-Host \"Pre-checks passed. Free disk: ${freeGB}GB\"",
+			},
+			"workingDirectory":       {""},
+			"executionTimeout":       {"600"},
+		}
+	case "wt-prod-002":
+		return map[string][]string{
+			"commands": {
+				"Write-Host 'Validating connectivity...'",
+				"$endpoints = @('wsus.internal.corp:8530','dc01.internal.corp:389')",
+				"foreach ($ep in $endpoints) {",
+				"  $parts = $ep -split ':'",
+				"  $result = Test-NetConnection -ComputerName $parts[0] -Port $parts[1] -WarningAction SilentlyContinue",
+				"  if (-not $result.TcpTestSucceeded) {",
+				"    Write-Error \"FAIL: Cannot reach $ep\"",
+				"    exit 1",
+				"  }",
+				"}",
+				"Write-Host 'All connectivity checks passed'",
+			},
+			"workingDirectory":       {""},
+			"executionTimeout":       {"300"},
+		}
+	case "wt-prod-003":
+		return map[string][]string{
+			"Operation":              {"Install"},
+			"RebootOption":           {"RebootIfNeeded"},
+			"BaselineOverride":       {""},
+			"InstallOverrideList":    {""},
+		}
+	case "wt-prod-004":
+		return map[string][]string{
+			"commands": {
+				"Write-Host 'Running post-patch validation...'",
+				"$services = @('W3SVC','MSSQLSERVER','AppPool')",
+				"$failed = @()",
+				"foreach ($svc in $services) {",
+				"  $s = Get-Service -Name $svc -ErrorAction SilentlyContinue",
+				"  if ($s -and $s.Status -ne 'Running') {",
+				"    Write-Warning \"Service $svc is not running, attempting start...\"",
+				"    Start-Service -Name $svc -ErrorAction SilentlyContinue",
+				"    Start-Sleep -Seconds 10",
+				"    $s = Get-Service -Name $svc",
+				"    if ($s.Status -ne 'Running') { $failed += $svc }",
+				"  }",
+				"}",
+				"if ($failed.Count -gt 0) {",
+				"  Write-Error \"FAIL: Services did not start: $($failed -join ', ')\"",
+				"  exit 1",
+				"}",
+				"Write-Host 'All services verified running'",
+			},
+			"workingDirectory":       {""},
+			"executionTimeout":       {"600"},
+		}
+	case "wt-prod-005":
+		return map[string][]string{
+			"commands": {
+				"Write-Host 'Generating patch report...'",
+				"$session = [Microsoft.Update.Session]::new()",
+				"$searcher = $session.CreateUpdateSearcher()",
+				"$history = $searcher.GetTotalHistoryCount()",
+				"$results = $searcher.QueryHistory(0, 20)",
+				"$results | Select-Object Date, Title, ResultCode |",
+				"  Format-Table -AutoSize | Out-String | Write-Host",
+				"Write-Host 'Patch cycle complete.'",
+			},
+			"workingDirectory":       {""},
+			"executionTimeout":       {"300"},
+		}
+	case "wt-stag-001":
+		return map[string][]string{
+			"commands": {
+				"#!/bin/bash",
+				"echo 'Pre-patch health check...'",
+				"df -h / | awk 'NR==2{if($5+0 > 85) {print \"FAIL: Disk usage \"$5; exit 1}}'",
+				"systemctl is-active httpd || { echo 'FAIL: httpd not running'; exit 1; }",
+				"echo 'Pre-checks passed'",
+			},
+			"workingDirectory":       {""},
+			"executionTimeout":       {"300"},
+		}
+	case "wt-stag-002":
+		return map[string][]string{
+			"Operation":              {"Install"},
+			"RebootOption":           {"NoReboot"},
+		}
+	case "wt-stag-003":
+		return map[string][]string{
+			"commands": {
+				"#!/bin/bash",
+				"echo 'Post-patch validation...'",
+				"systemctl is-active httpd || { echo 'FAIL: httpd not running'; exit 1; }",
+				"curl -sf http://localhost/health || { echo 'FAIL: health check failed'; exit 1; }",
+				"echo 'All post-checks passed'",
+			},
+			"workingDirectory":       {""},
+			"executionTimeout":       {"300"},
+		}
+	case "wt-dev-001":
+		return map[string][]string{
+			"Operation":              {"Install"},
+			"RebootOption":           {"RebootIfNeeded"},
+		}
+	default:
+		return map[string][]string{}
+	}
 }
 
