@@ -1,0 +1,810 @@
+package main
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/service/ssm"
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+
+	"patchops/internal/aws"
+	"patchops/internal/database"
+	"patchops/internal/demo"
+	"patchops/internal/gateway"
+	"patchops/internal/graph"
+	"patchops/internal/monitor"
+	"patchops/internal/search"
+	syncer "patchops/internal/sync"
+	"patchops/internal/types"
+)
+
+// App is the main Wails application struct. All exported methods are bound to the frontend.
+type App struct {
+	ctx     context.Context
+	mu      sync.Mutex
+	db      *database.DB
+	gateway *gateway.Gateway
+	aws     *aws.Client
+	syncer  *syncer.Syncer
+	monitor *monitor.Monitor
+}
+
+func NewApp() *App {
+	return &App{}
+}
+
+func (a *App) startup(ctx context.Context) {
+	a.ctx = ctx
+
+	// Initialize database
+	db, err := database.Open()
+	if err != nil {
+		runtime.LogFatalf(ctx, "Failed to open database: %v", err)
+		return
+	}
+	a.db = db
+
+	// Initialize gateway (hard gate — all AWS calls must pass through)
+	gw, err := gateway.New(db)
+	if err != nil {
+		runtime.LogWarningf(ctx, "Gateway init warning: %v", err)
+		// Gateway still creates in locked mode if config is missing
+	}
+	a.gateway = gw
+
+	// Initialize AWS client (unexported methods — only accessible through gated App methods)
+	a.aws = aws.NewClient()
+
+	// Initialize syncer
+	a.syncer = syncer.New(a.db, a.aws, a.gateway, func(event string, data interface{}) {
+		runtime.EventsEmit(ctx, event, data)
+	})
+
+	// Initialize live monitor
+	a.monitor = monitor.New(a.aws, a.gateway, func(event string, data interface{}) {
+		runtime.EventsEmit(ctx, event, data)
+	})
+
+	// Check if demo mode was active
+	if a.db.GetSetting("demo_mode") == "true" {
+		demo.SeedDemoData(a.db)
+	}
+}
+
+func (a *App) shutdown(ctx context.Context) {
+	if a.monitor != nil {
+		a.monitor.Stop()
+	}
+	if a.db != nil {
+		a.db.Close()
+	}
+}
+
+// emitApiCall sends an api-call event to the frontend console
+func (a *App) emitApiCall(service, action string, allowed bool) {
+	runtime.EventsEmit(a.ctx, "api-call", map[string]interface{}{
+		"service": service,
+		"action":  action,
+		"allowed": allowed,
+	})
+}
+
+// ─── Credentials ──────────────────────────────────────────────────────────────
+
+func (a *App) ListAwsProfiles() ([]string, error) {
+	return aws.ListProfiles()
+}
+
+func (a *App) SetAwsConfig(profile, region string) (types.ConnectionInfo, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if err := a.aws.Configure(profile, region); err != nil {
+		return types.ConnectionInfo{}, err
+	}
+
+	// Verify connection via STS (gated)
+	if err := a.gateway.Check("STS", "GetCallerIdentity"); err != nil {
+		a.emitApiCall("STS", "GetCallerIdentity", false)
+		a.gateway.LogAudit("STS", "GetCallerIdentity", false, "set_aws_config")
+		return types.ConnectionInfo{}, err
+	}
+	a.emitApiCall("STS", "GetCallerIdentity", true)
+	a.gateway.LogAudit("STS", "GetCallerIdentity", true, "set_aws_config")
+
+	info, err := a.aws.TestConnection(context.Background(), profile, region)
+	if err != nil {
+		return types.ConnectionInfo{}, err
+	}
+
+	a.db.SetSetting("aws_profile", profile)
+	a.db.SetSetting("aws_region", region)
+	return info, nil
+}
+
+func (a *App) GetAwsConfig() (types.AwsSettings, error) {
+	return types.AwsSettings{
+		Profile: a.db.GetSetting("aws_profile"),
+		Region:  a.db.GetSettingOr("aws_region", "us-east-1"),
+	}, nil
+}
+
+func (a *App) TestConnection() (types.ConnectionInfo, error) {
+	// STS GetCallerIdentity is gated
+	if err := a.gateway.Check("STS", "GetCallerIdentity"); err != nil {
+		a.emitApiCall("STS", "GetCallerIdentity", false)
+		a.gateway.LogAudit("STS", "GetCallerIdentity", false, "test_connection")
+		return types.ConnectionInfo{}, err
+	}
+	a.emitApiCall("STS", "GetCallerIdentity", true)
+	a.gateway.LogAudit("STS", "GetCallerIdentity", true, "test_connection")
+
+	// Use already-configured profile/region
+	profile := a.db.GetSetting("aws_profile")
+	region := a.db.GetSettingOr("aws_region", "us-east-1")
+	return a.aws.TestConnection(context.Background(), profile, region)
+}
+
+// ─── Fleet ────────────────────────────────────────────────────────────────────
+
+func (a *App) GetFleetSummary() (types.FleetSummary, error) {
+	return a.db.GetFleetSummary()
+}
+
+func (a *App) GetFleetSummaryCached() (types.FleetSummary, error) {
+	return a.db.GetFleetSummary()
+}
+
+// ─── Instances ────────────────────────────────────────────────────────────────
+
+func (a *App) ListManagedInstances() ([]types.ManagedInstance, error) {
+	return a.db.GetAllInstances()
+}
+
+func (a *App) GetInstanceDetail(instanceId string) (types.InstanceDetail, error) {
+	return a.db.GetInstanceDetail(instanceId)
+}
+
+func (a *App) GetInstanceDetailCached(instanceId string) (types.InstanceDetail, error) {
+	return a.db.GetInstanceDetail(instanceId)
+}
+
+// ─── Baselines ────────────────────────────────────────────────────────────────
+
+func (a *App) ListPatchBaselines() ([]types.PatchBaseline, error) {
+	return a.db.GetAllBaselines()
+}
+
+func (a *App) ListPatchBaselinesCached() ([]types.PatchBaseline, error) {
+	return a.db.GetAllBaselines()
+}
+
+func (a *App) GetPatchBaseline(baselineId string) (types.PatchBaselineDetail, error) {
+	// Gated: SSM.GetPatchBaseline
+	if err := a.gateway.Check("SSM", "GetPatchBaseline"); err != nil {
+		a.emitApiCall("SSM", "GetPatchBaseline", false)
+		a.gateway.LogAudit("SSM", "GetPatchBaseline", false, baselineId)
+		return types.PatchBaselineDetail{}, err
+	}
+	a.emitApiCall("SSM", "GetPatchBaseline", true)
+	a.gateway.LogAudit("SSM", "GetPatchBaseline", true, baselineId)
+	return a.aws.GetPatchBaseline(context.Background(), baselineId)
+}
+
+func (a *App) GetBaselineDetail(baselineId string) (types.PatchBaselineDetail, error) {
+	// Attempt live API call (gated) when AWS is configured; fall back to cache otherwise
+	if a.aws.IsConfigured() {
+		detail, err := a.GetPatchBaseline(baselineId)
+		if err == nil {
+			return detail, nil
+		}
+	}
+	// Fall back to cached summary (covers demo mode and gateway-blocked scenarios)
+	bl, dbErr := a.db.GetBaselineSummary(baselineId)
+	if dbErr != nil || bl == nil {
+		return types.PatchBaselineDetail{}, dbErr
+	}
+	detail := types.PatchBaselineDetail{
+		BaselineID:      bl.BaselineID,
+		Name:            bl.Name,
+		OperatingSystem: bl.OperatingSystem,
+		Description:     bl.Description,
+		IsDefault:       bl.IsDefault,
+		GlobalFilters:   []types.PatchFilterEntry{},
+		ApprovalRules:   []types.ApprovalRule{},
+		ApprovedPatches: []string{},
+		RejectedPatches: []string{},
+		PatchGroups:     []string{},
+	}
+	// Populate patch groups for demo baselines
+	patchGroupMap := map[string][]string{
+		"pb-0123456789abcdef0": {"WinProd"},
+		"pb-0123456789abcdef1": {"WinApp"},
+		"pb-fedcba9876543210f": {"LinuxDev"},
+	}
+	if groups, ok := patchGroupMap[baselineId]; ok {
+		detail.PatchGroups = groups
+	}
+	return detail, nil
+}
+
+// ─── SSM Documents ───────────────────────────────────────────────────────────
+
+func (a *App) ListSSMDocumentsCached() ([]types.SSMDocument, error) {
+	return a.db.GetAllSSMDocuments()
+}
+
+func (a *App) GetSSMDocumentCached(documentName string) (*types.SSMDocumentDetail, error) {
+	return a.db.GetSSMDocument(documentName)
+}
+
+// ─── Resource Groups ──────────────────────────────────────────────────────────
+
+func (a *App) ListResourceGroups() ([]types.ResourceGroupDetail, error) {
+	return a.db.GetAllResourceGroups()
+}
+
+func (a *App) ListResourceGroupsCached() ([]types.ResourceGroupDetail, error) {
+	return a.db.GetAllResourceGroups()
+}
+
+// ─── Compliance ───────────────────────────────────────────────────────────────
+
+func (a *App) ListPatchCompliance() ([]types.PatchComplianceItem, error) {
+	return a.db.GetAllPatchStates()
+}
+
+func (a *App) ListPatchComplianceCached() ([]types.PatchComplianceItem, error) {
+	items, err := a.db.GetAllPatchStates()
+	if err != nil {
+		return nil, err
+	}
+	statusMap, _ := a.db.GetLastInvocationStatusMap()
+	for i := range items {
+		if entry, ok := statusMap[items[i].InstanceID]; ok {
+			items[i].LastPatchStatus = entry[0]
+			items[i].LastPatchTime = &entry[1]
+		}
+	}
+	return items, nil
+}
+
+func (a *App) GetInstancePatches(instanceId string) ([]types.PatchDetail, error) {
+	return a.db.GetInstancePatches(instanceId)
+}
+
+// ─── Patch Preview ───────────────────────────────────────────────────────────
+
+func (a *App) GetPatchPreview() ([]types.PatchPreviewWindow, error) {
+	windows, err := a.db.GetAllMaintenanceWindows()
+	if err != nil {
+		return nil, err
+	}
+
+	// Build a compliance lookup for baseline IDs
+	complianceItems, _ := a.db.GetAllPatchStates()
+	complianceMap := map[string]*types.PatchComplianceItem{}
+	for i := range complianceItems {
+		complianceMap[complianceItems[i].InstanceID] = &complianceItems[i]
+	}
+
+	// Build instance name lookup
+	allInstances, _ := a.db.GetAllInstances()
+	nameMap := map[string]string{}
+	for _, inst := range allInstances {
+		nameMap[inst.InstanceID] = inst.Name
+	}
+
+	var previews []types.PatchPreviewWindow
+	for _, mw := range windows {
+		if !mw.Enabled {
+			continue
+		}
+
+		// Skip scan-only windows (they start with "Scan-")
+		if len(mw.Name) > 5 && mw.Name[:5] == "Scan-" {
+			continue
+		}
+
+		targets, _ := a.db.GetWindowTargets(mw.WindowID)
+		// Collect unique instance IDs across all targets
+		seen := map[string]bool{}
+		var instanceIDs []string
+		for _, tgt := range targets {
+			resolved, _ := a.db.ResolveTargetInstances(mw.WindowID, tgt.WindowTargetID)
+			for _, inst := range resolved {
+				if !seen[inst.InstanceID] {
+					seen[inst.InstanceID] = true
+					instanceIDs = append(instanceIDs, inst.InstanceID)
+				}
+			}
+		}
+
+		preview := types.PatchPreviewWindow{
+			WindowID:          mw.WindowID,
+			WindowName:        mw.Name,
+			Schedule:          mw.Schedule,
+			NextExecutionTime: mw.NextExecutionTime,
+		}
+
+		for _, instID := range instanceIDs {
+			patches, _ := a.db.GetInstancePatches(instID)
+			// Filter to only Missing and Failed patches
+			var pending []types.PatchDetail
+			for _, p := range patches {
+				if p.Status == "Missing" || p.Status == "Failed" {
+					pending = append(pending, p)
+				}
+			}
+			if len(pending) == 0 {
+				continue
+			}
+
+			instName := nameMap[instID]
+			if instName == "" {
+				instName = instID
+			}
+			baselineID := ""
+			var lastScan *string
+			if ci, ok := complianceMap[instID]; ok {
+				baselineID = ci.BaselineID
+				lastScan = ci.LastScanTime
+			}
+
+			missingCount := 0
+			failedCount := 0
+			for _, p := range pending {
+				if p.Status == "Missing" {
+					missingCount++
+				} else {
+					failedCount++
+				}
+				switch p.Severity {
+				case "Critical":
+					preview.SeverityCounts.Critical++
+				case "Important":
+					preview.SeverityCounts.Important++
+				case "High":
+					preview.SeverityCounts.High++
+				case "Moderate":
+					preview.SeverityCounts.Moderate++
+				case "Medium":
+					preview.SeverityCounts.Medium++
+				case "Low":
+					preview.SeverityCounts.Low++
+				case "Informational":
+					preview.SeverityCounts.Informational++
+				default:
+					preview.SeverityCounts.Unspecified++
+				}
+			}
+
+			preview.Instances = append(preview.Instances, types.PatchPreviewInstance{
+				InstanceID:   instID,
+				InstanceName: instName,
+				BaselineID:   baselineID,
+				Patches:      pending,
+				MissingCount: missingCount,
+				FailedCount:  failedCount,
+				LastScanTime: lastScan,
+			})
+			preview.TotalMissing += missingCount
+			preview.TotalFailed += failedCount
+		}
+
+		if preview.Instances == nil {
+			preview.Instances = []types.PatchPreviewInstance{}
+		}
+		previews = append(previews, preview)
+	}
+
+	if previews == nil {
+		previews = []types.PatchPreviewWindow{}
+	}
+	return previews, nil
+}
+
+// ─── Maintenance Windows ──────────────────────────────────────────────────────
+
+func (a *App) ListMaintenanceWindows() ([]types.MaintenanceWindow, error) {
+	return a.db.GetAllMaintenanceWindows()
+}
+
+func (a *App) ListMaintenanceWindowsCached() ([]types.MaintenanceWindow, error) {
+	windows, err := a.db.GetAllMaintenanceWindows()
+	if err != nil {
+		return nil, err
+	}
+	opMap, _ := a.db.GetWindowOperationMap()
+	if opMap != nil {
+		for i := range windows {
+			if op, ok := opMap[windows[i].WindowID]; ok {
+				windows[i].PatchOperation = op
+			}
+		}
+	}
+	return windows, nil
+}
+
+func (a *App) ListWindowTasks(windowId string) ([]types.WindowTask, error) {
+	return a.db.GetWindowTasks(windowId)
+}
+
+func (a *App) ListWindowTasksCached(windowId string) ([]types.WindowTask, error) {
+	return a.db.GetWindowTasks(windowId)
+}
+
+// GetWindowTaskParameters fetches the RunCommand parameters for a task via the live AWS API.
+func (a *App) GetWindowTaskParameters(windowId, taskId string) (map[string][]string, error) {
+	if err := a.gateway.Check("SSM", "GetMaintenanceWindowTask"); err != nil {
+		return nil, err
+	}
+	ctx := context.Background()
+	result, err := a.aws.SSM().GetMaintenanceWindowTask(ctx, &ssm.GetMaintenanceWindowTaskInput{
+		WindowId:     &windowId,
+		WindowTaskId: &taskId,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if result.TaskInvocationParameters != nil && result.TaskInvocationParameters.RunCommand != nil {
+		return result.TaskInvocationParameters.RunCommand.Parameters, nil
+	}
+	return map[string][]string{}, nil
+}
+
+func (a *App) ListWindowTargets(windowId string) ([]types.WindowTarget, error) {
+	return a.db.GetWindowTargets(windowId)
+}
+
+func (a *App) ListWindowTargetsCached(windowId string) ([]types.WindowTarget, error) {
+	return a.db.GetWindowTargets(windowId)
+}
+
+func (a *App) ResolveTargetInstances(windowId, targetId string) ([]types.ManagedInstance, error) {
+	// This resolves which instances a target selector matches
+	return a.db.ResolveTargetInstances(windowId, targetId)
+}
+
+// ─── Executions ───────────────────────────────────────────────────────────────
+
+func (a *App) ListWindowExecutions(windowId string) ([]types.ExecutionRecord, error) {
+	return a.db.GetWindowExecutions(windowId)
+}
+
+func (a *App) ListWindowExecutionsCached(windowId string) ([]types.ExecutionRecord, error) {
+	return a.db.GetWindowExecutions(windowId)
+}
+
+func (a *App) ListExecutionTasks(executionId string) ([]types.TaskInvocation, error) {
+	return a.db.GetTaskInvocations(executionId)
+}
+
+func (a *App) ListExecutionTasksCached(executionId string) ([]types.TaskInvocation, error) {
+	return a.db.GetTaskInvocations(executionId)
+}
+
+// ListExecutionTaskDetails returns the full task hierarchy for an execution:
+// each task with its label and per-instance invocations.
+func (a *App) ListExecutionTaskDetails(executionId string) ([]types.ExecutionTaskDetail, error) {
+	tasks, err := a.db.GetExecutionTasks(executionId)
+	if err != nil {
+		return nil, err
+	}
+
+	// Build priority -> task name map from window tasks
+	taskNameByPriority := map[int]string{}
+	if len(tasks) > 0 {
+		exec, err := a.db.GetExecution(tasks[0].ExecutionID)
+		if err == nil && exec != nil {
+			windowTasks, _ := a.db.GetWindowTasks(exec.WindowID)
+			for _, wt := range windowTasks {
+				taskNameByPriority[wt.Priority] = wt.Name
+			}
+		}
+	}
+
+	// Collect all invocations and instance IDs
+	var details []types.ExecutionTaskDetail
+	var allInstanceIDs []string
+	for _, t := range tasks {
+		label := taskNameByPriority[t.Priority]
+		if label == "" {
+			label = t.TaskArn
+		}
+		invocations, err := a.db.GetTaskInvocationsByTask(t.TaskExecutionID)
+		if err != nil {
+			invocations = []types.TaskInvocation{}
+		}
+		for _, inv := range invocations {
+			allInstanceIDs = append(allInstanceIDs, inv.InstanceID)
+		}
+		details = append(details, types.ExecutionTaskDetail{
+			ExecutionTask: t,
+			TaskLabel:     label,
+			Invocations:   invocations,
+		})
+	}
+
+	// Enrich invocations with instance names
+	nameMap, _ := a.db.GetInstanceNameMap(allInstanceIDs)
+	for i := range details {
+		for j := range details[i].Invocations {
+			id := details[i].Invocations[j].InstanceID
+			if name, ok := nameMap[id]; ok && name != "" {
+				details[i].Invocations[j].InstanceName = name
+			}
+		}
+	}
+	if details == nil {
+		details = []types.ExecutionTaskDetail{}
+	}
+	return details, nil
+}
+
+func (a *App) GetCommandOutput(commandId, instanceId string) (string, error) {
+	// Gated: SSM.GetCommandInvocation
+	if err := a.gateway.Check("SSM", "GetCommandInvocation"); err != nil {
+		a.emitApiCall("SSM", "GetCommandInvocation", false)
+		a.gateway.LogAudit("SSM", "GetCommandInvocation", false, commandId)
+		return "", err
+	}
+	a.emitApiCall("SSM", "GetCommandInvocation", true)
+	a.gateway.LogAudit("SSM", "GetCommandInvocation", true, commandId)
+	return a.aws.GetCommandOutput(context.Background(), commandId, instanceId)
+}
+
+// GetCommandSteps returns all plugins/steps for a command invocation with truncated output.
+func (a *App) GetCommandSteps(commandId, instanceId string) ([]types.CommandStep, error) {
+	// Gated: SSM.ListCommandInvocations (with Details)
+	if err := a.gateway.Check("SSM", "ListCommandInvocations"); err != nil {
+		a.emitApiCall("SSM", "ListCommandInvocations", false)
+		a.gateway.LogAudit("SSM", "ListCommandInvocations", false, commandId)
+		return nil, err
+	}
+	a.emitApiCall("SSM", "ListCommandInvocations", true)
+	a.gateway.LogAudit("SSM", "ListCommandInvocations", true, commandId)
+	return a.aws.GetCommandSteps(context.Background(), commandId, instanceId)
+}
+
+// GetStepOutput returns full output for a single step/plugin within a command invocation.
+func (a *App) GetStepOutput(commandId, instanceId, pluginName string) (string, error) {
+	if err := a.gateway.Check("SSM", "GetCommandInvocation"); err != nil {
+		a.emitApiCall("SSM", "GetCommandInvocation", false)
+		a.gateway.LogAudit("SSM", "GetCommandInvocation", false, commandId)
+		return "", err
+	}
+	a.emitApiCall("SSM", "GetCommandInvocation", true)
+	a.gateway.LogAudit("SSM", "GetCommandInvocation", true, commandId+"/"+pluginName)
+	return a.aws.GetStepOutput(context.Background(), commandId, instanceId, pluginName)
+}
+
+func (a *App) GetInstancePatchHistory(instanceId string) ([]types.PatchHistoryRecord, error) {
+	return a.db.GetInstancePatchHistory(instanceId)
+}
+
+func (a *App) GetCalendarEntries(year, month int) ([]types.CalendarEntry, error) {
+	entries, err := a.db.GetCalendarEntries(year, month)
+	if err != nil {
+		return nil, err
+	}
+	opMap, _ := a.db.GetWindowOperationMap()
+	if opMap != nil {
+		for i := range entries {
+			if op, ok := opMap[entries[i].WindowID]; ok {
+				entries[i].PatchOperation = op
+			}
+		}
+	}
+	return entries, nil
+}
+
+func (a *App) GetActiveWindowName() *[2]string {
+	return a.db.GetActiveWindowName()
+}
+
+// ─── Compliance Delta ────────────────────────────────────────────────────────
+
+func (a *App) GetComplianceDelta(executionId string) (*types.ComplianceDelta, error) {
+	return a.db.GetComplianceDelta(executionId)
+}
+
+// ─── Search ───────────────────────────────────────────────────────────────────
+
+func (a *App) GlobalSearch(query string) ([]types.SearchResult, error) {
+	return search.Search(a.db, query)
+}
+
+// ─── Graph ────────────────────────────────────────────────────────────────────
+
+func (a *App) GetResourceRelationships(nodeType, nodeId string) (types.GraphData, error) {
+	// Frontend passes type and ID separately; compose the prefixed key
+	prefixedID := nodeType + ":" + nodeId
+	return graph.GetRelationships(a.db, prefixedID)
+}
+
+// ─── Sync ─────────────────────────────────────────────────────────────────────
+
+func (a *App) StartBackgroundSync() error {
+	return a.syncer.Start(a.ctx)
+}
+
+func (a *App) SyncNow() error {
+	return a.syncer.Start(a.ctx)
+}
+
+// SyncCategories runs a targeted sync for specific data categories.
+func (a *App) SyncCategories(categories []string) error {
+	return a.syncer.SyncCategories(a.ctx, categories)
+}
+
+// SyncInstance refreshes patch data for a single instance.
+func (a *App) SyncInstance(instanceID string) error {
+	return a.syncer.SyncInstance(a.ctx, instanceID)
+}
+
+func (a *App) GetLastSynced() (*string, error) {
+	val := a.db.GetSetting("last_synced_at")
+	if val == "" {
+		return nil, nil
+	}
+	return &val, nil
+}
+
+func (a *App) GetSyncInterval() (int, error) {
+	return a.db.GetSettingInt("sync_interval_secs", 300), nil
+}
+
+func (a *App) SetSyncInterval(seconds int) error {
+	return a.db.SetSettingInt("sync_interval_secs", seconds)
+}
+
+// ─── Live Monitor ─────────────────────────────────────────────────────────────
+
+func (a *App) StartPatchMonitor(windowId string) error {
+	// Gate all monitoring — demo or live — through the gateway
+	if err := a.gateway.Check("SSM", "DescribeMaintenanceWindowExecutions"); err != nil {
+		a.emitApiCall("SSM", "DescribeMaintenanceWindowExecutions", false)
+		a.gateway.LogAudit("SSM", "DescribeMaintenanceWindowExecutions", false, windowId)
+		return err
+	}
+	a.emitApiCall("SSM", "DescribeMaintenanceWindowExecutions", true)
+	a.gateway.LogAudit("SSM", "DescribeMaintenanceWindowExecutions", true, windowId)
+
+	if a.db.GetSetting("demo_mode") == "true" {
+		return a.startDemoMonitor(windowId)
+	}
+	return a.monitor.Start(a.ctx, windowId)
+}
+
+func (a *App) startDemoMonitor(windowId string) error {
+	// Emit after a brief delay so the frontend has set monitoring=true and is listening
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+
+		execs, _ := a.db.GetWindowExecutions(windowId)
+		if len(execs) == 0 {
+			runtime.EventsEmit(a.ctx, "patch-run-status", map[string]interface{}{
+				"state":             "idle",
+				"window_id":         windowId,
+				"execution_id":      "",
+				"message":           "No executions found",
+				"timestamp":         "",
+				"instance_statuses": []interface{}{},
+			})
+			return
+		}
+
+		// Find an IN_PROGRESS execution, or use most recent
+		var exec *types.ExecutionRecord
+		for i := range execs {
+			if execs[i].Status == "IN_PROGRESS" {
+				exec = &execs[i]
+				break
+			}
+		}
+		if exec == nil {
+			exec = &execs[0]
+		}
+
+		// Get task invocations for this execution
+		invocations, _ := a.db.GetTaskInvocations(exec.WindowExecutionID)
+		statuses := make([]map[string]interface{}, 0, len(invocations))
+		for _, inv := range invocations {
+			inst, _ := a.db.GetInstance(inv.InstanceID)
+			name := inv.InstanceID
+			if inst != nil && inst.Name != "" {
+				name = inst.Name
+			}
+			statuses = append(statuses, map[string]interface{}{
+				"instance_id":   inv.InstanceID,
+				"instance_name": name,
+				"status":        inv.Status,
+				"detail":        inv.StatusDetail,
+			})
+		}
+
+		state := "polling"
+		if exec.Status == "IN_PROGRESS" {
+			state = "running"
+		} else if exec.Status == "SUCCESS" || exec.Status == "FAILED" {
+			state = "completed"
+		}
+
+		runtime.EventsEmit(a.ctx, "patch-run-status", map[string]interface{}{
+			"state":             state,
+			"window_id":         windowId,
+			"execution_id":      exec.WindowExecutionID,
+			"message":           "Execution: " + exec.Status,
+			"timestamp":         exec.StartTime,
+			"instance_statuses": statuses,
+		})
+	}()
+	return nil
+}
+
+func (a *App) StopPatchMonitor() error {
+	a.monitor.Stop()
+	return nil
+}
+
+func (a *App) IsMonitorActive() bool {
+	return a.monitor.IsActive()
+}
+
+// ─── Demo Mode ────────────────────────────────────────────────────────────────
+
+func (a *App) EnableDemoMode() error {
+	if err := demo.SeedDemoData(a.db); err != nil {
+		return err
+	}
+	a.db.SetSetting("demo_mode", "true")
+	// Simulate a sync event for the frontend
+	runtime.EventsEmit(a.ctx, "sync-status", map[string]interface{}{
+		"state":       "done",
+		"message":     "Demo data loaded",
+		"last_synced": "",
+		"progress":    "7/7 — Done",
+	})
+	return nil
+}
+
+func (a *App) DisableDemoMode() error {
+	demo.ClearDemoData(a.db)
+	a.db.SetSetting("demo_mode", "false")
+	return nil
+}
+
+func (a *App) IsDemoMode() (bool, error) {
+	return a.db.GetSetting("demo_mode") == "true", nil
+}
+
+// ─── Gateway ──────────────────────────────────────────────────────────────────
+
+func (a *App) GetAllowedActions() (gateway.AllowedActions, error) {
+	return a.gateway.GetConfig(), nil
+}
+
+func (a *App) ReloadAllowedActions() (gateway.AllowedActions, error) {
+	if err := a.gateway.Reload(); err != nil {
+		return gateway.AllowedActions{}, err
+	}
+	return a.gateway.GetConfig(), nil
+}
+
+func (a *App) GetAllPossibleActions() []gateway.Action {
+	return gateway.AllPossibleActions()
+}
+
+func (a *App) ToggleAction(service, action string, enabled bool) (gateway.AllowedActions, error) {
+	if err := a.gateway.Toggle(service, action, enabled); err != nil {
+		return gateway.AllowedActions{}, err
+	}
+	return a.gateway.GetConfig(), nil
+}
+
+func (a *App) GetGatewayAuditLog(limit int) ([]gateway.AuditEntry, error) {
+	return a.gateway.GetAuditLog(limit)
+}
+

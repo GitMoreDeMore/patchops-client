@@ -1,0 +1,115 @@
+version: "3"
+
+vars:
+  APP_NAME: patchops
+  BIN_DIR: build/bin
+  WAILS:
+    sh: GOPATH=$(go env GOPATH) && echo "${GOPATH//\\//}/bin/wails"
+  MINGW: "C:/ProgramData/mingw64/mingw64/bin"
+
+tasks:
+  default:
+    desc: Show available tasks
+    cmds:
+      - task --list
+
+  # ─── Setup ───────────────────────────────────────────────────────────────────
+
+  setup:
+    desc: Ensure Go and Wails are on PATH, install Wails CLI if missing
+    cmds:
+      - go version
+      - command -v wails || go install github.com/wailsapp/wails/v2/cmd/wails@latest
+      - "{{.WAILS}} doctor"
+
+  setup:path:
+    desc: Print commands to permanently fix PATH (Windows only)
+    platforms: [windows]
+    cmds:
+      - powershell -ExecutionPolicy Bypass -File scripts/setup-path.ps1
+
+  # ─── Development ──────────────────────────────────────────────────────────────
+
+  dev:
+    desc: Run in development mode (hot-reload frontend + Go backend)
+    cmds:
+      - CGO_ENABLED=1 CC="{{.MINGW}}/gcc.exe" {{.WAILS}} dev
+
+  # ─── Build ────────────────────────────────────────────────────────────────────
+
+  build:
+    desc: Build release binary (frontend + Go, stripped)
+    deps: [frontend:build]
+    env:
+      CGO_ENABLED: "1"
+    cmds:
+      - 'export PATH="{{.MINGW}}:$PATH" && {{.WAILS}} build -ldflags "-s -w" -trimpath'
+
+  # ─── Frontend ─────────────────────────────────────────────────────────────────
+
+  frontend:install:
+    desc: Install frontend dependencies
+    dir: frontend
+    cmds:
+      - npm install
+    sources:
+      - frontend/package.json
+    generates:
+      - frontend/node_modules/.package-lock.json
+
+  frontend:build:
+    desc: Build frontend for production
+    dir: frontend
+    deps: [frontend:install]
+    cmds:
+      - npm run build
+    sources:
+      - frontend/src/**/*
+      - frontend/index.html
+      - frontend/vite.config.ts
+    generates:
+      - frontend/dist/index.html
+
+  frontend:dev:
+    desc: Run frontend dev server only
+    dir: frontend
+    cmds:
+      - npm run dev
+
+  # ─── Go ───────────────────────────────────────────────────────────────────────
+
+  tidy:
+    desc: Run go mod tidy
+    cmds:
+      - go mod tidy
+
+  check:
+    desc: Compile-check all Go packages
+    env:
+      CGO_ENABLED: "1"
+    cmds:
+      - export PATH="{{.MINGW}}:$PATH" && go build ./...
+
+  vet:
+    desc: Run go vet
+    cmds:
+      - go vet ./...
+
+  test:
+    desc: Run Go tests
+    env:
+      CGO_ENABLED: "1"
+    cmds:
+      - export PATH="{{.MINGW}}:$PATH" && go test ./...
+
+  # ─── Utilities ────────────────────────────────────────────────────────────────
+
+  clean:
+    desc: Remove build artifacts
+    cmds:
+      - rm -rf build/bin frontend/dist frontend/node_modules
+
+  wails:doctor:
+    desc: Check Wails environment prerequisites
+    cmds:
+      - "{{.WAILS}} doctor"
