@@ -47,6 +47,9 @@ export default function DocumentDetail({ documentName }: Props) {
           <span className="doc-type-badge">{detail.document_type}</span>
           <span className="doc-format-badge">{detail.document_format}</span>
           <span className="doc-status-badge" data-status={detail.status}>{detail.status}</span>
+          <span className={`badge ${detail.source === "custom" ? "badge-green" : "badge-default"}`}>
+            {detail.source === "custom" ? "Custom" : "MW-Referenced"}
+          </span>
           <div className="page-sync-status">
             {lastUpdated && <span className="sync-age">Updated {lastUpdated}</span>}
             <button className={`page-refresh-btn${refreshing ? " spinning" : ""}`} onClick={refresh} disabled={refreshing} title="Refresh from AWS">

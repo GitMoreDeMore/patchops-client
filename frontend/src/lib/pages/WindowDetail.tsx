@@ -94,6 +94,7 @@ export default function WindowDetail({ windowId, onNavigate }: Props) {
   const [drawerTask, setDrawerTask] = useState<WindowTask | null>(null);
   const [taskParams, setTaskParams] = useState<Record<string, string[]> | null>(null);
   const [loadingParams, setLoadingParams] = useState(false);
+  const [docContent, setDocContent] = useState<string | null>(null);
 
   useEffect(() => {
     load();
@@ -123,6 +124,7 @@ export default function WindowDetail({ windowId, onNavigate }: Props) {
   async function openTaskDrawer(task: WindowTask) {
     setDrawerTask(task);
     setTaskParams(null);
+    setDocContent(null);
     setLoadingParams(true);
     try {
       const params = await invoke<Record<string, string[]>>("get_window_task_parameters", {
@@ -134,6 +136,13 @@ export default function WindowDetail({ windowId, onNavigate }: Props) {
       setTaskParams({});
     } finally {
       setLoadingParams(false);
+    }
+    const docName = taskLabel(task.task_arn);
+    try {
+      const detail = await invoke<{ content: string }>("get_ssm_document_cached", { documentName: docName });
+      if (detail?.content) setDocContent(detail.content);
+    } catch {
+      // not a custom document we collect — ignore
     }
   }
 
@@ -335,6 +344,12 @@ export default function WindowDetail({ windowId, onNavigate }: Props) {
               </div>
             ) : (
               <p className="empty-text">No parameters configured</p>
+            )}
+            {docContent && (
+              <>
+                <div className="drawer-output-label">Document Content</div>
+                <pre className="drawer-output">{docContent}</pre>
+              </>
             )}
           </>
         )}

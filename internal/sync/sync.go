@@ -18,6 +18,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 	ssmtypes "github.com/aws/aws-sdk-go-v2/service/ssm/types"
 
+	"gopkg.in/yaml.v3"
+
 	awsclient "patchops/internal/aws"
 	"patchops/internal/database"
 	"patchops/internal/gateway"
@@ -189,8 +191,20 @@ func (s *Syncer) runTargetedSync(ctx context.Context, categories []string) {
 		if s.gateway.CheckAndReport("SSM", "ListDocuments") {
 			s.emitApiCall("SSM", "ListDocuments", true)
 			s.syncSSMDocuments(ctx)
+			s.syncMWReferencedDocuments(ctx)
+			s.syncDistributorPackageDocs(ctx)
 		}
 		synced = append(synced, "documents")
+	}
+
+	if catSet["inventory"] {
+		step++
+		s.emitStatus("syncing", "Refreshing...", "", fmt.Sprintf("%d/%d — Fetching application inventory...", step, total))
+		if s.gateway.CheckAndReport("SSM", "ListInventoryEntries") {
+			s.emitApiCall("SSM", "ListInventoryEntries", true)
+			s.syncInventory(ctx)
+		}
+		synced = append(synced, "inventory")
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -214,7 +228,7 @@ func (s *Syncer) emitStatus(state, message, lastSynced, progress string) {
 }
 
 func (s *Syncer) runFullSync(ctx context.Context) {
-	totalSteps := 10
+	totalSteps := 11
 	step := 0
 	var synced []string // tracks which data categories were updated
 
@@ -338,13 +352,29 @@ func (s *Syncer) runFullSync(ctx context.Context) {
 		s.gateway.LogAudit("SSM", "ListDocuments", true, "sync")
 		s.emitApiCall("SSM", "ListDocuments", true)
 		s.syncSSMDocuments(ctx)
+		s.syncMWReferencedDocuments(ctx)
+		s.syncDistributorPackageDocs(ctx)
 		synced = append(synced, "documents")
 	} else {
 		s.gateway.LogAudit("SSM", "ListDocuments", false, "sync")
 		s.emitApiCall("SSM", "ListDocuments", false)
 	}
 
-	// ─── 10. Done ───────────────────────────────────────────────
+	// ─── 10. Inventory ────────────────────────────────────────────
+	step++
+	s.emitStatus("syncing", "Syncing...", "", fmt.Sprintf("%d/%d — Fetching application inventory...", step, totalSteps))
+
+	if s.gateway.CheckAndReport("SSM", "ListInventoryEntries") {
+		s.gateway.LogAudit("SSM", "ListInventoryEntries", true, "sync")
+		s.emitApiCall("SSM", "ListInventoryEntries", true)
+		s.syncInventory(ctx)
+		synced = append(synced, "inventory")
+	} else {
+		s.gateway.LogAudit("SSM", "ListInventoryEntries", false, "sync")
+		s.emitApiCall("SSM", "ListInventoryEntries", false)
+	}
+
+	// ─── 11. Done ───────────────────────────────────────────────
 	step++
 	now := time.Now().UTC().Format(time.RFC3339)
 	s.db.SetSetting("last_synced_at", now)
@@ -639,6 +669,142 @@ func (s *Syncer) syncSSMDocuments(ctx context.Context) {
 		if nextToken == nil {
 			break
 		}
+	}
+}
+
+func (s *Syncer) syncMWReferencedDocuments(ctx context.Context) {
+	names, err := s.db.GetDistinctTaskDocumentNames()
+	if err != nil {
+		s.logSyncErr("SSM", "GetDistinctTaskDocumentNames", err)
+		return
+	}
+
+	seen := make(map[string]bool)
+	for _, docName := range names {
+		if seen[docName] || s.db.SSMDocumentExists(docName) {
+			continue
+		}
+		seen[docName] = true
+
+		if !s.gateway.CheckAndReport("SSM", "DescribeDocument") {
+			continue
+		}
+		s.emitApiCall("SSM", "DescribeDocument", true)
+		desc, err := s.aws.SSM().DescribeDocument(ctx, &ssm.DescribeDocumentInput{Name: &docName})
+		if err != nil {
+			s.logSyncErr("SSM", "DescribeDocument", err)
+			continue
+		}
+
+		var content string
+		if s.gateway.CheckAndReport("SSM", "GetDocument") {
+			s.emitApiCall("SSM", "GetDocument", true)
+			getResult, err := s.aws.SSM().GetDocument(ctx, &ssm.GetDocumentInput{
+				Name:           &docName,
+				DocumentFormat: ssmtypes.DocumentFormatYaml,
+			})
+			if err != nil {
+				s.logSyncErr("SSM", "GetDocument", err)
+			} else {
+				content = derefStr(getResult.Content)
+			}
+		}
+
+		d := desc.Document
+		platforms := "[]"
+		if len(d.PlatformTypes) > 0 {
+			parts := make([]string, len(d.PlatformTypes))
+			for i, p := range d.PlatformTypes {
+				parts[i] = `"` + string(p) + `"`
+			}
+			platforms = "[" + strings.Join(parts, ",") + "]"
+		}
+
+		doc := types.SSMDocumentDetail{
+			SSMDocument: types.SSMDocument{
+				DocumentName:    docName,
+				DocumentType:    string(d.DocumentType),
+				DocumentFormat:  string(d.DocumentFormat),
+				DocumentVersion: derefStr(d.DocumentVersion),
+				SchemaVersion:   derefStr(d.SchemaVersion),
+				Owner:           derefStr(d.Owner),
+				Status:          string(d.Status),
+				Description:     derefStr(d.Description),
+				PlatformTypes:   platforms,
+				TargetType:      derefStr(d.TargetType),
+				Source:          "mw-referenced",
+			},
+			Content: content,
+		}
+		if d.CreatedDate != nil {
+			doc.CreatedDate = d.CreatedDate.Format("2006-01-02T15:04:05Z")
+		}
+		s.db.UpsertMWReferencedDocument(doc)
+	}
+}
+
+// syncDistributorPackageDocs fetches SSM documents for Distributor packages referenced
+// in aws:configurePackage steps within cached MW-referenced documents. This lets us
+// read the manifest "version" field to know the latest available software version.
+func (s *Syncer) syncDistributorPackageDocs(ctx context.Context) {
+	// Collect all unique package names from configurePackage steps in cached documents
+	docSummaries, _ := s.db.GetAllSSMDocuments()
+	seen := make(map[string]bool)
+	var pkgNames []string
+	for _, summary := range docSummaries {
+		detail, err := s.db.GetSSMDocument(summary.DocumentName)
+		if err != nil || detail == nil || detail.Content == "" {
+			continue
+		}
+		content := strings.ReplaceAll(detail.Content, "\t", "  ")
+		var parsed struct {
+			MainSteps []struct {
+				Action string `yaml:"action"`
+				Inputs struct {
+					Name string `yaml:"name"`
+				} `yaml:"inputs"`
+			} `yaml:"mainSteps"`
+		}
+		if err := yaml.Unmarshal([]byte(content), &parsed); err != nil {
+			continue
+		}
+		for _, step := range parsed.MainSteps {
+			if step.Action == "aws:configurePackage" && step.Inputs.Name != "" && !seen[step.Inputs.Name] {
+				seen[step.Inputs.Name] = true
+				pkgNames = append(pkgNames, step.Inputs.Name)
+			}
+		}
+	}
+
+	for _, pkgName := range pkgNames {
+		if !s.gateway.CheckAndReport("SSM", "GetDocument") {
+			continue
+		}
+		s.emitApiCall("SSM", "GetDocument", true)
+		result, err := s.aws.SSM().GetDocument(ctx, &ssm.GetDocumentInput{
+			Name:            aws.String(pkgName),
+			DocumentVersion: aws.String("$LATEST"),
+		})
+		if err != nil {
+			s.logSyncErr("SSM", "GetDocument", err)
+			continue
+		}
+		content := derefStr(result.Content)
+		doc := types.SSMDocumentDetail{
+			SSMDocument: types.SSMDocument{
+				DocumentName:    pkgName,
+				DocumentType:    string(result.DocumentType),
+				DocumentFormat:  string(result.DocumentFormat),
+				DocumentVersion: derefStr(result.DocumentVersion),
+				Owner:           "aws",
+				Status:          "Active",
+				Description:     fmt.Sprintf("Distributor package: %s", pkgName),
+				PlatformTypes:   "[]",
+				Source:          "mw-referenced",
+			},
+			Content: content,
+		}
+		s.db.UpsertMWReferencedDocument(doc)
 	}
 }
 
@@ -1036,6 +1202,57 @@ func (s *Syncer) syncGroupMembers(ctx context.Context, groupName string) {
 	s.db.SetResourceGroupMembers(groupName, instanceIDs)
 }
 
+func (s *Syncer) syncInventory(ctx context.Context) {
+	instances, _ := s.db.GetAllInstances()
+	delay := 1 * time.Second
+	for i, inst := range instances {
+		if i > 0 {
+			time.Sleep(delay)
+		}
+		s.syncInstanceInventory(ctx, inst.InstanceID, &delay)
+	}
+}
+
+// syncInstanceInventory fetches inventory for a single instance via ListInventoryEntries.
+func (s *Syncer) syncInstanceInventory(ctx context.Context, instanceID string, delay *time.Duration) {
+	s.db.ClearInstanceInventory(instanceID)
+	var nextToken *string
+	for {
+		input := &ssm.ListInventoryEntriesInput{
+			InstanceId: &instanceID,
+			TypeName:   aws.String("AWS:Application"),
+			MaxResults: aws.Int32(50),
+			NextToken:  nextToken,
+		}
+		result, err := s.aws.SSM().ListInventoryEntries(ctx, input)
+		if err != nil {
+			errStr := fmt.Sprintf("%v", err)
+			if strings.Contains(errStr, "ThrottlingException") || strings.Contains(errStr, "Rate exceeded") {
+				if delay != nil && *delay < 5*time.Second {
+					*delay = *delay * 2
+				}
+			}
+			s.logSyncErr("SSM", "ListInventoryEntries", err)
+			break
+		}
+		for _, entry := range result.Entries {
+			s.db.UpsertInventoryApplication(&types.InventoryApplication{
+				InstanceID:    instanceID,
+				Name:          entry["Name"],
+				Version:       entry["Version"],
+				Publisher:     entry["Publisher"],
+				Architecture:  entry["Architecture"],
+				InstalledTime: entry["InstalledTime"],
+			})
+		}
+		nextToken = result.NextToken
+		if nextToken == nil {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
 func (s *Syncer) syncInstancePatches(ctx context.Context) {
 	instances, _ := s.db.GetAllInstances()
 	delay := 1 * time.Second
@@ -1121,7 +1338,7 @@ func (s *Syncer) SyncInstance(ctx context.Context, instanceID string) error {
 }
 
 func (s *Syncer) syncSingleInstance(ctx context.Context, instanceID string) {
-	s.emitStatus("syncing", "Refreshing instance...", "", "1/3 — Fetching instance state...")
+	s.emitStatus("syncing", "Refreshing instance...", "", "1/4 — Fetching instance state...")
 
 	// 1. EC2 instance metadata (state, name, IP, etc.)
 	if s.gateway.CheckAndReport("EC2", "DescribeInstances") {
@@ -1171,7 +1388,7 @@ func (s *Syncer) syncSingleInstance(ctx context.Context, instanceID string) {
 	}
 
 	// 2. Patch compliance state for this instance
-	s.emitStatus("syncing", "Refreshing instance...", "", "2/3 — Fetching patch compliance...")
+	s.emitStatus("syncing", "Refreshing instance...", "", "2/4 — Fetching patch compliance...")
 	if s.gateway.CheckAndReport("SSM", "DescribeInstancePatchStates") {
 		s.emitApiCallDetail("SSM", "DescribeInstancePatchStates", true, instanceID)
 		inst, _ := s.db.GetInstance(instanceID)
@@ -1227,7 +1444,7 @@ func (s *Syncer) syncSingleInstance(ctx context.Context, instanceID string) {
 	}
 
 	// 3. Individual patches for this instance
-	s.emitStatus("syncing", "Refreshing instance...", "", "3/3 — Fetching patch details...")
+	s.emitStatus("syncing", "Refreshing instance...", "", "3/4 — Fetching patch details...")
 	if s.gateway.CheckAndReport("SSM", "DescribeInstancePatches") {
 		s.emitApiCallDetail("SSM", "DescribeInstancePatches", true, instanceID)
 		var patches []types.PatchDetail
@@ -1271,13 +1488,20 @@ func (s *Syncer) syncSingleInstance(ctx context.Context, instanceID string) {
 		}
 	}
 
+	// 4. Application inventory for this instance
+	s.emitStatus("syncing", "Refreshing instance...", "", "4/4 — Fetching application inventory...")
+	if s.gateway.CheckAndReport("SSM", "ListInventoryEntries") {
+		s.emitApiCallDetail("SSM", "ListInventoryEntries", true, instanceID)
+		s.syncInstanceInventory(ctx, instanceID, nil)
+	}
+
 	now := time.Now().UTC().Format(time.RFC3339)
 	s.emit("sync-status", map[string]interface{}{
 		"state":       "done",
 		"sync_type":   "instance",
 		"message":     "Instance refresh complete",
 		"last_synced": now,
-		"progress":    "3/3 — Done",
+		"progress":    "4/4 — Done",
 		"synced":      []string{"instance:" + instanceID},
 	})
 }

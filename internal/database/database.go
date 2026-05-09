@@ -201,6 +201,17 @@ func (db *DB) migrate() error {
 		updated_at       TEXT NOT NULL DEFAULT (datetime('now'))
 	);
 
+	CREATE TABLE IF NOT EXISTS inventory_applications (
+		instance_id    TEXT NOT NULL,
+		name           TEXT NOT NULL,
+		version        TEXT NOT NULL DEFAULT '',
+		publisher      TEXT NOT NULL DEFAULT '',
+		architecture   TEXT NOT NULL DEFAULT '',
+		installed_time TEXT NOT NULL DEFAULT '',
+		updated_at     TEXT NOT NULL DEFAULT (datetime('now')),
+		PRIMARY KEY (instance_id, name)
+	);
+
 	CREATE TABLE IF NOT EXISTS resource_groups (
 		group_name  TEXT PRIMARY KEY,
 		description TEXT NOT NULL DEFAULT '',
@@ -235,6 +246,7 @@ func (db *DB) migrate() error {
 		"ALTER TABLE task_invocations ADD COLUMN command_id TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE task_invocations ADD COLUMN document_name TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE window_tasks ADD COLUMN operation TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE ssm_documents ADD COLUMN source TEXT NOT NULL DEFAULT 'custom'",
 	}
 	for _, q := range alters {
 		db.conn.Exec(q) // ignore "duplicate column" errors
@@ -997,6 +1009,19 @@ func (db *DB) GetTaskInvocationsByTask(taskExecutionID string) ([]types.TaskInvo
 	return invocations, nil
 }
 
+// GetTaskInvocationByCommand returns a single invocation matching a command ID and instance.
+func (db *DB) GetTaskInvocationByCommand(commandID, instanceID string) (*types.TaskInvocation, error) {
+	var inv types.TaskInvocation
+	err := db.conn.QueryRow(
+		`SELECT invocation_id, instance_id, command_id, task_execution_id, document_name, status, status_detail, start_time, end_time, output
+		 FROM task_invocations WHERE command_id = ? AND instance_id = ?`, commandID, instanceID,
+	).Scan(&inv.InvocationID, &inv.InstanceID, &inv.CommandID, &inv.TaskExecutionID, &inv.DocumentName, &inv.Status, &inv.StatusDetail, &inv.StartTime, &inv.EndTime, &inv.Output)
+	if err != nil {
+		return nil, err
+	}
+	return &inv, nil
+}
+
 // GetComplianceDelta derives what patches were installed during an execution window.
 func (db *DB) GetComplianceDelta(executionID string) (*types.ComplianceDelta, error) {
 	// 1. Get execution record
@@ -1200,8 +1225,27 @@ func (db *DB) UpsertSSMDocument(doc types.SSMDocumentDetail) error {
 	_, err := db.conn.Exec(
 		`INSERT OR REPLACE INTO ssm_documents
 		 (document_name, document_type, document_format, document_version, schema_version,
-		  owner, status, description, platform_types, target_type, content, created_date, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
+		  owner, status, description, platform_types, target_type, content, created_date, source, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'custom', datetime('now'))`,
+		doc.DocumentName, doc.DocumentType, doc.DocumentFormat, doc.DocumentVersion, doc.SchemaVersion,
+		doc.Owner, doc.Status, doc.Description, doc.PlatformTypes, doc.TargetType, doc.Content, doc.CreatedDate,
+	)
+	return err
+}
+
+func (db *DB) UpsertMWReferencedDocument(doc types.SSMDocumentDetail) error {
+	_, err := db.conn.Exec(
+		`INSERT INTO ssm_documents
+		 (document_name, document_type, document_format, document_version, schema_version,
+		  owner, status, description, platform_types, target_type, content, created_date, source, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'mw-referenced', datetime('now'))
+		 ON CONFLICT(document_name) DO UPDATE SET
+		   document_type=excluded.document_type, document_format=excluded.document_format,
+		   document_version=excluded.document_version, schema_version=excluded.schema_version,
+		   owner=excluded.owner, status=excluded.status, description=excluded.description,
+		   platform_types=excluded.platform_types, target_type=excluded.target_type,
+		   content=excluded.content, created_date=excluded.created_date, updated_at=excluded.updated_at
+		 WHERE source != 'custom'`,
 		doc.DocumentName, doc.DocumentType, doc.DocumentFormat, doc.DocumentVersion, doc.SchemaVersion,
 		doc.Owner, doc.Status, doc.Description, doc.PlatformTypes, doc.TargetType, doc.Content, doc.CreatedDate,
 	)
@@ -1211,7 +1255,7 @@ func (db *DB) UpsertSSMDocument(doc types.SSMDocumentDetail) error {
 func (db *DB) GetAllSSMDocuments() ([]types.SSMDocument, error) {
 	rows, err := db.conn.Query(
 		`SELECT document_name, document_type, document_format, document_version, schema_version,
-		        owner, status, description, platform_types, target_type, created_date
+		        owner, status, description, platform_types, target_type, created_date, source
 		 FROM ssm_documents ORDER BY document_name`)
 	if err != nil {
 		return nil, err
@@ -1223,7 +1267,7 @@ func (db *DB) GetAllSSMDocuments() ([]types.SSMDocument, error) {
 		var d types.SSMDocument
 		err := rows.Scan(&d.DocumentName, &d.DocumentType, &d.DocumentFormat, &d.DocumentVersion,
 			&d.SchemaVersion, &d.Owner, &d.Status, &d.Description, &d.PlatformTypes,
-			&d.TargetType, &d.CreatedDate)
+			&d.TargetType, &d.CreatedDate, &d.Source)
 		if err != nil {
 			return nil, err
 		}
@@ -1239,15 +1283,123 @@ func (db *DB) GetSSMDocument(name string) (*types.SSMDocumentDetail, error) {
 	var d types.SSMDocumentDetail
 	err := db.conn.QueryRow(
 		`SELECT document_name, document_type, document_format, document_version, schema_version,
-		        owner, status, description, platform_types, target_type, content, created_date
+		        owner, status, description, platform_types, target_type, content, created_date, source
 		 FROM ssm_documents WHERE document_name = ?`, name,
 	).Scan(&d.DocumentName, &d.DocumentType, &d.DocumentFormat, &d.DocumentVersion,
 		&d.SchemaVersion, &d.Owner, &d.Status, &d.Description, &d.PlatformTypes,
-		&d.TargetType, &d.Content, &d.CreatedDate)
+		&d.TargetType, &d.Content, &d.CreatedDate, &d.Source)
 	if err != nil {
 		return nil, err
 	}
 	return &d, nil
+}
+
+func (db *DB) GetDistinctTaskDocumentNames() ([]string, error) {
+	rows, err := db.conn.Query(`SELECT DISTINCT task_arn FROM window_tasks WHERE task_arn != ''`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var names []string
+	for rows.Next() {
+		var arn string
+		if err := rows.Scan(&arn); err != nil {
+			return nil, err
+		}
+		// Extract document name from ARN (last segment after /)
+		parts := strings.Split(arn, "/")
+		name := parts[len(parts)-1]
+		if name != "" {
+			names = append(names, name)
+		}
+	}
+	return names, nil
+}
+
+func (db *DB) SSMDocumentExists(name string) bool {
+	var count int
+	db.conn.QueryRow(`SELECT COUNT(*) FROM ssm_documents WHERE document_name = ?`, name).Scan(&count)
+	return count > 0
+}
+
+// ─── Inventory Applications ─────────────────────────────────────────────────
+
+func (db *DB) UpsertInventoryApplication(app *types.InventoryApplication) error {
+	_, err := db.conn.Exec(
+		`INSERT OR REPLACE INTO inventory_applications
+		 (instance_id, name, version, publisher, architecture, installed_time, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, datetime('now'))`,
+		app.InstanceID, app.Name, app.Version, app.Publisher, app.Architecture, app.InstalledTime,
+	)
+	return err
+}
+
+func (db *DB) GetInstanceApplications(instanceID string) ([]types.InventoryApplication, error) {
+	rows, err := db.conn.Query(
+		`SELECT instance_id, name, version, publisher, architecture, installed_time
+		 FROM inventory_applications WHERE instance_id = ? ORDER BY name`, instanceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var apps []types.InventoryApplication
+	for rows.Next() {
+		var a types.InventoryApplication
+		if err := rows.Scan(&a.InstanceID, &a.Name, &a.Version, &a.Publisher, &a.Architecture, &a.InstalledTime); err != nil {
+			return nil, err
+		}
+		apps = append(apps, a)
+	}
+	if apps == nil {
+		apps = []types.InventoryApplication{}
+	}
+	return apps, nil
+}
+
+func (db *DB) GetInstanceApplicationByName(instanceID, name string) (*types.InventoryApplication, error) {
+	var a types.InventoryApplication
+	// Try exact match first
+	err := db.conn.QueryRow(
+		`SELECT instance_id, name, version, publisher, architecture, installed_time
+		 FROM inventory_applications WHERE instance_id = ? AND name = ?`, instanceID, name,
+	).Scan(&a.InstanceID, &a.Name, &a.Version, &a.Publisher, &a.Architecture, &a.InstalledTime)
+	if err == nil {
+		return &a, nil
+	}
+	// Fallback: normalize both sides and compare (handles "7Zip"→"7zip" vs "7-Zip"→"7zip",
+	// "NotepadPlusPlus"→"notepadplusplus" vs "Notepad++"→"notepadplusplus")
+	apps, err2 := db.GetInstanceApplications(instanceID)
+	if err2 != nil {
+		return nil, err
+	}
+	norm := NormalizeAppName(name)
+	for i := range apps {
+		if NormalizeAppName(apps[i].Name) == norm {
+			return &apps[i], nil
+		}
+	}
+	return nil, err
+}
+
+// NormalizeAppName strips punctuation and lowercases for fuzzy matching.
+// e.g. "7-Zip" → "7zip", "Notepad++" → "notepadplusplus", "NotepadPlusPlus" → "notepadplusplus"
+func NormalizeAppName(name string) string {
+	// Replace ++ with plusplus before stripping, so Notepad++ matches NotepadPlusPlus
+	name = strings.ReplaceAll(name, "++", "plusplus")
+	var b strings.Builder
+	for _, r := range strings.ToLower(name) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func (db *DB) ClearInstanceInventory(instanceID string) error {
+	_, err := db.conn.Exec(`DELETE FROM inventory_applications WHERE instance_id = ?`, instanceID)
+	return err
 }
 
 // ─── Resource Groups ─────────────────────────────────────────────────────────

@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { invoke, listen } from "../wails";
-import type { InstanceDetail, PatchHistoryRecord, CommandStep, TabId } from "../types";
+import type { InstanceDetail, PatchHistoryRecord, CommandStep, InventoryApplication, TabId } from "../types";
 import { useSyncRefresh, formatRelativeTime } from "../useSyncRefresh";
 import ComplianceBadge from "../components/ComplianceBadge";
 import StatusIndicator from "../components/StatusIndicator";
@@ -57,6 +57,9 @@ export default function ServerDetail({ instanceId, onNavigate }: Props) {
   const [loadingSteps, setLoadingSteps] = useState(false);
   const [operationFilter, setOperationFilter] = useState<string>("all");
   const [historyCollapsed, setHistoryCollapsed] = useState(() => localStorage.getItem("patchops:history-collapsed") === "1");
+  const [appsCollapsed, setAppsCollapsed] = useState(() => localStorage.getItem("patchops:apps-collapsed") === "1");
+  const [applications, setApplications] = useState<InventoryApplication[]>([]);
+  const [loadingApps, setLoadingApps] = useState(false);
   const [instanceUpdatedAt, setInstanceUpdatedAt] = useState("");
   const [instanceLastUpdated, setInstanceLastUpdated] = useState("");
 
@@ -91,6 +94,7 @@ export default function ServerDetail({ instanceId, onNavigate }: Props) {
     if (instanceId) {
       loadDetail();
       loadHistory();
+      loadApplications();
     }
   }, [instanceId, syncGen]);
 
@@ -114,6 +118,17 @@ export default function ServerDetail({ instanceId, onNavigate }: Props) {
       // History is best-effort — don't block the page on failure
     } finally {
       setLoadingHistory(false);
+    }
+  }
+
+  async function loadApplications() {
+    setLoadingApps(true);
+    try {
+      setApplications(await invoke<InventoryApplication[]>("get_instance_applications_cached", { instanceId }));
+    } catch {
+      setApplications([]);
+    } finally {
+      setLoadingApps(false);
     }
   }
 
@@ -323,6 +338,45 @@ export default function ServerDetail({ instanceId, onNavigate }: Props) {
           <span className="stat-label">Failed</span>
         </div>
       </div>
+
+      {(loadingApps || applications.length > 0) && (
+        appsCollapsed ? (
+          <button className="section-expand-btn" onClick={() => { setAppsCollapsed(false); localStorage.setItem("patchops:apps-collapsed", ""); }}>
+            Show Installed Applications ({applications.length})
+          </button>
+        ) : (
+          <div className="section">
+            <div className="section-header-row">
+              <h3>Installed Applications ({applications.length})</h3>
+              <button className="section-hide-btn" onClick={() => { setAppsCollapsed(true); localStorage.setItem("patchops:apps-collapsed", "1"); }}>
+                Hide
+              </button>
+            </div>
+            {loadingApps ? (
+              <div className="placeholder"><div className="spinner" /><p>Loading applications...</p></div>
+            ) : (
+              <DataTable
+                columns={[
+                  { key: "name", label: "Name", sortable: true, filterable: true },
+                  { key: "version", label: "Installed", sortable: true, width: "120px" },
+                  { key: "target_version", label: "Target", sortable: true, width: "120px", render: (v: string) => v ? v : "—" },
+                  { key: "upgrade_status", label: "Status", sortable: true, filterable: true, width: "140px", render: (v: string) => {
+                    if (!v) return <span style={{ color: "var(--text-muted)" }}>—</span>;
+                    const label = v === "up_to_date" ? "Up to Date" : v === "outdated" ? "Outdated" : v === "not_installed" ? "Not Installed" : "Managed";
+                    return <StatusIndicator status={label} />;
+                  }},
+                  { key: "publisher", label: "Publisher", sortable: true, filterable: true, width: "200px" },
+                  { key: "architecture", label: "Arch", sortable: true, filterable: true, width: "80px" },
+                ]}
+                rows={applications}
+                columnToggle
+                columnToggleKey="sd-applications"
+                emptyMessage="No applications found"
+              />
+            )}
+          </div>
+        )
+      )}
 
       {(loadingHistory || executionGroups.length > 0) && (
         historyCollapsed ? (

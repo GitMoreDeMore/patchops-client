@@ -106,6 +106,71 @@ function resolve(status: string): StatusInfo {
     };
   }
 
+  // Package upgrade statuses
+  if (s === "uptodate") {
+    return {
+      color: "var(--badge-green)",
+      label: "Up to Date",
+      icon: (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+          <polyline points="20 6 9 17 4 12" />
+        </svg>
+      ),
+    };
+  }
+  if (s === "notinstalled") {
+    return {
+      color: "var(--badge-red)",
+      label: "Not Installed",
+      icon: (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="12" cy="12" r="10" />
+          <line x1="15" y1="9" x2="9" y2="15" />
+          <line x1="9" y1="9" x2="15" y2="15" />
+        </svg>
+      ),
+    };
+  }
+  if (s === "outdated") {
+    return {
+      color: "var(--badge-amber)",
+      label: "Outdated",
+      icon: (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="12" cy="12" r="10" />
+          <line x1="12" y1="16" x2="12" y2="8" />
+          <polyline points="8 12 12 8 16 12" />
+        </svg>
+      ),
+    };
+  }
+  if (s === "managed") {
+    return {
+      color: "var(--badge-amber)",
+      label: "Managed",
+      icon: (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="12" cy="12" r="10" />
+          <polyline points="12 6 12 12 16 14" />
+        </svg>
+      ),
+    };
+  }
+  // Outdated version arrow (e.g. "23.01 → 24.09")
+  if (status.includes("→")) {
+    return {
+      color: "var(--badge-amber)",
+      label: status,
+      icon: (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="12" cy="12" r="10" />
+          <line x1="12" y1="16" x2="12" y2="8" />
+          <polyline points="8 12 12 8 16 12" />
+        </svg>
+      ),
+    };
+  }
+
   // Unknown / default
   return {
     color: "var(--badge-gray)",

@@ -157,7 +157,7 @@ type PatchBaselineDetail struct {
 	ModifiedDate                 string             `json:"modified_date"`
 }
 
-// SSMDocument is the summary view of a custom SSM document.
+// SSMDocument is the summary view of an SSM document.
 type SSMDocument struct {
 	DocumentName    string `json:"document_name"`
 	DocumentType    string `json:"document_type"`
@@ -170,6 +170,7 @@ type SSMDocument struct {
 	PlatformTypes   string `json:"platform_types"`
 	TargetType      string `json:"target_type"`
 	CreatedDate     string `json:"created_date"`
+	Source          string `json:"source"`
 }
 
 // SSMDocumentDetail includes the full document content.
@@ -359,13 +360,35 @@ type PatchPreviewWindow struct {
 
 // PatchPreviewInstance is a single instance's pending patches within a preview.
 type PatchPreviewInstance struct {
-	InstanceID   string        `json:"instance_id"`
-	InstanceName string        `json:"instance_name"`
-	BaselineID   string        `json:"baseline_id"`
-	Patches      []PatchDetail `json:"patches"`
-	MissingCount int           `json:"missing_count"`
-	FailedCount  int           `json:"failed_count"`
-	LastScanTime *string       `json:"last_scan_time"`
+	InstanceID     string          `json:"instance_id"`
+	InstanceName   string          `json:"instance_name"`
+	BaselineID     string          `json:"baseline_id"`
+	Patches        []PatchDetail   `json:"patches"`
+	PackageUpdates []PackageUpdate `json:"package_updates"`
+	MissingCount   int             `json:"missing_count"`
+	FailedCount    int             `json:"failed_count"`
+	LastScanTime   *string         `json:"last_scan_time"`
+}
+
+// PackageUpdate represents a 3rd party package scheduled for deployment.
+type PackageUpdate struct {
+	PackageName      string `json:"package_name"`
+	Action           string `json:"action"`
+	TargetVersion    string `json:"target_version"`
+	InstalledVersion string `json:"installed_version"`
+	UpgradeStatus    string `json:"upgrade_status"` // up_to_date, outdated, not_installed, unknown
+}
+
+// InventoryApplication represents an installed application from SSM Inventory.
+type InventoryApplication struct {
+	InstanceID    string `json:"instance_id"`
+	Name          string `json:"name"`
+	Version       string `json:"version"`
+	Publisher     string `json:"publisher"`
+	Architecture  string `json:"architecture"`
+	InstalledTime string `json:"installed_time"`
+	TargetVersion string `json:"target_version,omitempty"`
+	UpgradeStatus string `json:"upgrade_status,omitempty"` // up_to_date, outdated, unknown (only set when managed by MW)
 }
 
 // ComplianceDelta summarizes what changed during a maintenance window execution.

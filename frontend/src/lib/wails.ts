@@ -73,6 +73,8 @@ const COMMAND_MAP: Record<string, string> = {
   get_calendar_entries: "GetCalendarEntries",
   get_active_window_name: "GetActiveWindowName",
   get_compliance_delta: "GetComplianceDelta",
+  // Inventory
+  get_instance_applications_cached: "GetInstanceApplicationsCached",
   // Patch Preview
   get_patch_preview: "GetPatchPreview",
   // Search
@@ -129,6 +131,7 @@ const PARAM_ORDER: Record<string, string[]> = {
   GetCalendarEntries: ["year", "month"],
   GetComplianceDelta: ["executionId"],
   GetSSMDocumentCached: ["documentName"],
+  GetInstanceApplicationsCached: ["instanceId"],
   GlobalSearch: ["query"],
   GetResourceRelationships: ["nodeType", "nodeId"],
   SetSyncInterval: ["seconds"],

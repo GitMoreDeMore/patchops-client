@@ -215,9 +215,25 @@ func (g *Gateway) load() error {
 		config = migrateV1(data)
 	}
 
+	// Migrate renamed actions
+	migrated := false
+	for catName, cat := range config.Categories {
+		for i, a := range cat.Actions {
+			if a.Service == "SSM" && a.ActionName == "GetInventory" {
+				config.Categories[catName].Actions[i].ActionName = "ListInventoryEntries"
+				config.Categories[catName].Actions[i].Description = "List application inventory per instance"
+				migrated = true
+			}
+		}
+	}
+
 	g.mu.Lock()
 	g.config = config
 	g.mu.Unlock()
+
+	if migrated {
+		g.save()
+	}
 
 	return nil
 }
@@ -366,6 +382,7 @@ func DefaultConfig() AllowedActions {
 					{Service: "SSM", ActionName: "ListDocuments", Description: "List SSM documents", Risk: RiskRead},
 					{Service: "SSM", ActionName: "DescribeDocument", Description: "Get SSM document metadata", Risk: RiskRead},
 					{Service: "SSM", ActionName: "GetDocument", Description: "Get SSM document content", Risk: RiskRead},
+					{Service: "SSM", ActionName: "ListInventoryEntries", Description: "List application inventory per instance", Risk: RiskRead},
 				},
 			},
 			"write": {
@@ -407,5 +424,6 @@ func AllPossibleActions() []Action {
 		{Service: "SSM", ActionName: "ListDocuments", Description: "List SSM documents", Risk: RiskRead},
 		{Service: "SSM", ActionName: "DescribeDocument", Description: "Get SSM document metadata", Risk: RiskRead},
 		{Service: "SSM", ActionName: "GetDocument", Description: "Get SSM document content", Risk: RiskRead},
+		{Service: "SSM", ActionName: "ListInventoryEntries", Description: "List application inventory per instance", Risk: RiskRead},
 	}
 }
