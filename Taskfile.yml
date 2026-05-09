@@ -33,13 +33,20 @@ tasks:
   dev:
     desc: Run in development mode (hot-reload frontend + Go backend)
     cmds:
+      - task: '{{if eq OS "windows"}}dev:windows{{else}}dev:unix{{end}}'
+
+  dev:unix:
+    internal: true
+    cmds:
       - CGO_ENABLED=1 {{.WAILS}} dev
 
   dev:windows:
-    desc: Run in development mode (Windows — includes MinGW gcc)
-    platforms: [windows]
+    internal: true
+    env:
+      CGO_ENABLED: "1"
+      CC: "{{.MINGW}}/gcc.exe"
     cmds:
-      - CGO_ENABLED=1 CC="{{.MINGW}}/gcc.exe" {{.WAILS}} dev
+      - cmd: powershell -Command "& '{{.WAILS}}' dev"
 
   # ─── Build ────────────────────────────────────────────────────────────────────
 

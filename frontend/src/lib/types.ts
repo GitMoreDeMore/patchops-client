@@ -285,9 +285,29 @@ export interface PatchPreviewInstance {
   instance_name: string;
   baseline_id: string;
   patches: PatchDetail[];
+  package_updates: PackageUpdate[];
   missing_count: number;
   failed_count: number;
   last_scan_time: string | null;
+}
+
+export interface PackageUpdate {
+  package_name: string;
+  action: string;
+  target_version: string;
+  installed_version: string;
+  upgrade_status: string;
+}
+
+export interface InventoryApplication {
+  instance_id: string;
+  name: string;
+  version: string;
+  publisher: string;
+  architecture: string;
+  installed_time: string;
+  target_version?: string;
+  upgrade_status?: string;
 }
 
 // ── Compliance Delta ─────────────────────────────────────────────────────────
@@ -325,6 +345,7 @@ export interface SSMDocument {
   platform_types: string;
   target_type: string;
   created_date: string;
+  source: string;
 }
 
 export interface SSMDocumentDetail extends SSMDocument {

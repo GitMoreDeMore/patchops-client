@@ -389,8 +389,65 @@ mainSteps:
 }`,
 		},
 	}
+	// 3rd party app deployment document
+	demoDocuments = append(demoDocuments, types.SSMDocumentDetail{
+		SSMDocument: types.SSMDocument{
+			DocumentName:    "Install-3rdParty-Apps",
+			DocumentType:    "Command",
+			DocumentFormat:  "YAML",
+			DocumentVersion: "3",
+			SchemaVersion:   "2.2",
+			Owner:           "123456789012",
+			Status:          "Active",
+			Description:     "Install or update 3rd-party applications via SSM Distributor packages.",
+			PlatformTypes:   `["Windows"]`,
+			TargetType:      "/AWS::EC2::Instance",
+			CreatedDate:     "2026-04-01T09:00:00Z",
+			Source:          "custom",
+		},
+		Content: `---
+schemaVersion: "2.2"
+description: "Install or update 3rd-party applications via SSM Distributor packages"
+mainSteps:
+  - action: "aws:configurePackage"
+    name: "install7Zip"
+    inputs:
+      action: "Install"
+      name: "7Zip"
+      version: "24.09"
+  - action: "aws:configurePackage"
+    name: "installNotepadPlusPlus"
+    inputs:
+      action: "Install"
+      name: "NotepadPlusPlus"`,
+	})
 	for _, doc := range demoDocuments {
 		db.UpsertSSMDocument(doc)
+	}
+
+	// Distributor package manifests — these represent the latest available versions
+	distributorPkgs := []types.SSMDocumentDetail{
+		{
+			SSMDocument: types.SSMDocument{
+				DocumentName: "7Zip", DocumentType: "Package", DocumentFormat: "JSON",
+				DocumentVersion: "2", SchemaVersion: "2.0", Owner: "aws", Status: "Active",
+				Description: "Distributor package: 7Zip", PlatformTypes: `["Windows"]`,
+				TargetType: "/", CreatedDate: "2026-01-01T00:00:00Z", Source: "mw-referenced",
+			},
+			Content: `{"schemaVersion":"2.0","version":"24.09","publisher":"Igor Pavlov","packages":{"windows":{"_any":{"x86_64":{"file":"7Zip_windows.zip"}}}}}`,
+		},
+		{
+			SSMDocument: types.SSMDocument{
+				DocumentName: "NotepadPlusPlus", DocumentType: "Package", DocumentFormat: "JSON",
+				DocumentVersion: "3", SchemaVersion: "2.0", Owner: "aws", Status: "Active",
+				Description: "Distributor package: NotepadPlusPlus", PlatformTypes: `["Windows"]`,
+				TargetType: "/", CreatedDate: "2026-01-01T00:00:00Z", Source: "mw-referenced",
+			},
+			Content: `{"schemaVersion":"2.0","version":"8.7.1","publisher":"Notepad++ Team","packages":{"windows":{"_any":{"x86_64":{"file":"NotepadPlusPlus_windows.zip"}}}}}`,
+		},
+	}
+	for _, doc := range distributorPkgs {
+		db.UpsertMWReferencedDocument(doc)
 	}
 
 	// ─── Maintenance Windows ────────────────────────────────────────────────────
@@ -417,6 +474,8 @@ mainSteps:
 		{WindowTaskID: "wt-prod-003", WindowID: "mw-0abc12345def67890", TaskArn: "AWS-RunPatchBaseline", TaskType: "RUN_COMMAND", Operation: "Install", Priority: 3, MaxConcurrency: "25%", MaxErrors: "1"},
 		{WindowTaskID: "wt-prod-004", WindowID: "mw-0abc12345def67890", TaskArn: "AWS-RunPowerShellScript", TaskType: "RUN_COMMAND", Operation: "", Priority: 4, MaxConcurrency: "50%", MaxErrors: "1"},
 		{WindowTaskID: "wt-prod-005", WindowID: "mw-0abc12345def67890", TaskArn: "AWS-RunPowerShellScript", TaskType: "RUN_COMMAND", Operation: "", Priority: 5, MaxConcurrency: "50%", MaxErrors: "0"},
+		// Prod MW: 3rd party app updates (single document with multiple configurePackage steps)
+		{WindowTaskID: "wt-prod-006", WindowID: "mw-0abc12345def67890", Name: "Install 3rd Party Apps", TaskArn: "Install-3rdParty-Apps", TaskType: "RUN_COMMAND", Operation: "", Priority: 6, MaxConcurrency: "50%", MaxErrors: "0"},
 		// Staging MW: 3 tasks
 		{WindowTaskID: "wt-stag-001", WindowID: "mw-0abc12345def67891", TaskArn: "AWS-RunShellScript", TaskType: "RUN_COMMAND", Operation: "", Priority: 1, MaxConcurrency: "100%", MaxErrors: "0"},
 		{WindowTaskID: "wt-stag-002", WindowID: "mw-0abc12345def67891", TaskArn: "AWS-RunPatchBaseline", TaskType: "RUN_COMMAND", Operation: "Install", Priority: 2, MaxConcurrency: "50%", MaxErrors: "1"},
@@ -479,15 +538,17 @@ mainSteps:
 	}
 
 	// ─── Execution Tasks (hierarchy: Execution → Tasks → Invocations) ───────
-	// IN_PROGRESS execution (we-0abc0000): 3 tasks — pre-check, patch, post-check
+	// IN_PROGRESS execution (we-0abc0000): 4 tasks — pre-check, patch, 3rd-party apps, post-check
 	db.UpsertExecutionTask(&types.ExecutionTask{TaskExecutionID: "te-0000-pre", ExecutionID: "we-0abc0000", TaskArn: "AWS-RunPowerShellScript", TaskType: "RUN_COMMAND", Status: "SUCCESS", StartTime: preCheckStart, EndTime: &preCheckEnd, Priority: 1, CommandID: "cmd-0000-pre"})
 	db.UpsertExecutionTask(&types.ExecutionTask{TaskExecutionID: "te-0000-patch", ExecutionID: "we-0abc0000", TaskArn: "AWS-RunPatchBaselineWithHooks", TaskType: "RUN_COMMAND", Status: "IN_PROGRESS", StartTime: patchStart, Priority: 2, CommandID: "cmd-0000-patch"})
-	db.UpsertExecutionTask(&types.ExecutionTask{TaskExecutionID: "te-0000-post", ExecutionID: "we-0abc0000", TaskArn: "AWS-RunPowerShellScript", TaskType: "RUN_COMMAND", Status: "PENDING", Priority: 3})
+	db.UpsertExecutionTask(&types.ExecutionTask{TaskExecutionID: "te-0000-3rdparty", ExecutionID: "we-0abc0000", TaskArn: "Install-3rdParty-Apps", TaskType: "RUN_COMMAND", Status: "PENDING", Priority: 6})
+	db.UpsertExecutionTask(&types.ExecutionTask{TaskExecutionID: "te-0000-post", ExecutionID: "we-0abc0000", TaskArn: "AWS-RunPowerShellScript", TaskType: "RUN_COMMAND", Status: "PENDING", Priority: 7})
 
-	// Past SUCCESS execution (we-0abc1111): 3 tasks — all succeeded
+	// Past SUCCESS execution (we-0abc1111): 4 tasks — all succeeded (incl 3rd-party)
 	db.UpsertExecutionTask(&types.ExecutionTask{TaskExecutionID: "te-1111-pre", ExecutionID: "we-0abc1111", TaskArn: "AWS-RunPowerShellScript", TaskType: "RUN_COMMAND", Status: "SUCCESS", StartTime: "2026-04-13T02:01:00Z", EndTime: strPtr("2026-04-13T02:04:00Z"), Priority: 1, CommandID: "cmd-1111-pre"})
 	db.UpsertExecutionTask(&types.ExecutionTask{TaskExecutionID: "te-1111-patch", ExecutionID: "we-0abc1111", TaskArn: "AWS-RunPatchBaselineWithHooks", TaskType: "RUN_COMMAND", Status: "SUCCESS", StartTime: "2026-04-13T02:05:00Z", EndTime: strPtr("2026-04-13T04:00:00Z"), Priority: 2, CommandID: "cmd-1111-patch"})
-	db.UpsertExecutionTask(&types.ExecutionTask{TaskExecutionID: "te-1111-post", ExecutionID: "we-0abc1111", TaskArn: "AWS-RunPowerShellScript", TaskType: "RUN_COMMAND", Status: "SUCCESS", StartTime: "2026-04-13T04:01:00Z", EndTime: strPtr("2026-04-13T04:10:00Z"), Priority: 3, CommandID: "cmd-1111-post"})
+	db.UpsertExecutionTask(&types.ExecutionTask{TaskExecutionID: "te-1111-3rdparty", ExecutionID: "we-0abc1111", TaskArn: "Install-3rdParty-Apps", TaskType: "RUN_COMMAND", Status: "SUCCESS", StartTime: "2026-04-13T04:11:00Z", EndTime: strPtr("2026-04-13T04:18:00Z"), Priority: 6, CommandID: "cmd-1111-3rdparty"})
+	db.UpsertExecutionTask(&types.ExecutionTask{TaskExecutionID: "te-1111-post", ExecutionID: "we-0abc1111", TaskArn: "AWS-RunPowerShellScript", TaskType: "RUN_COMMAND", Status: "SUCCESS", StartTime: "2026-04-13T04:19:00Z", EndTime: strPtr("2026-04-13T04:25:00Z"), Priority: 7, CommandID: "cmd-1111-post"})
 
 	// FAILED staging execution (we-0abc4444): 3 tasks — post-check failed
 	db.UpsertExecutionTask(&types.ExecutionTask{TaskExecutionID: "te-4444-pre", ExecutionID: "we-0abc4444", TaskArn: "AWS-RunShellScript", TaskType: "RUN_COMMAND", Status: "SUCCESS", StartTime: "2026-04-23T03:01:00Z", EndTime: strPtr("2026-04-23T03:03:00Z"), Priority: 1, CommandID: "cmd-4444-pre"})
@@ -519,11 +580,17 @@ mainSteps:
 	db.UpsertTaskInvocation(&types.TaskInvocation{InvocationID: "inv-1111-patch-005", InstanceID: "i-0a1b2c3d4e5f00005", TaskExecutionID: "te-1111-patch", CommandID: "cmd-1111-patch", DocumentName: "AWS-RunPatchBaselineWithHooks", Status: "SUCCESS", StatusDetail: "Success", StartTime: "2026-04-13T02:35:00Z", EndTime: strPtr("2026-04-13T04:00:00Z"), Output: "All patches installed successfully. Reboot completed."}, "we-0abc1111")
 	db.UpsertTaskInvocation(&types.TaskInvocation{InvocationID: "inv-1111-patch-006", InstanceID: "i-0a1b2c3d4e5f00006", TaskExecutionID: "te-1111-patch", CommandID: "cmd-1111-patch", DocumentName: "AWS-RunPatchBaselineWithHooks", Status: "SUCCESS", StatusDetail: "Success", StartTime: "2026-04-13T02:35:00Z", EndTime: strPtr("2026-04-13T04:10:00Z"), Output: "All patches installed successfully. Reboot completed."}, "we-0abc1111")
 
+	// Past SUCCESS execution (we-0abc1111) — 3rd-party apps
+	db.UpsertTaskInvocation(&types.TaskInvocation{InvocationID: "inv-1111-3p-001", InstanceID: "i-0a1b2c3d4e5f00001", TaskExecutionID: "te-1111-3rdparty", CommandID: "cmd-1111-3rdparty", DocumentName: "Install-3rdParty-Apps", Status: "SUCCESS", StatusDetail: "Success", StartTime: "2026-04-13T04:11:00Z", EndTime: strPtr("2026-04-13T04:14:00Z"), Output: "7Zip 24.09: Already installed, skipped.\nNotepadPlusPlus: Installed successfully."}, "we-0abc1111")
+	db.UpsertTaskInvocation(&types.TaskInvocation{InvocationID: "inv-1111-3p-002", InstanceID: "i-0a1b2c3d4e5f00002", TaskExecutionID: "te-1111-3rdparty", CommandID: "cmd-1111-3rdparty", DocumentName: "Install-3rdParty-Apps", Status: "SUCCESS", StatusDetail: "Success", StartTime: "2026-04-13T04:11:00Z", EndTime: strPtr("2026-04-13T04:15:00Z"), Output: "7Zip 24.09: Upgraded from 23.01.\nNotepadPlusPlus: Installed successfully."}, "we-0abc1111")
+	db.UpsertTaskInvocation(&types.TaskInvocation{InvocationID: "inv-1111-3p-005", InstanceID: "i-0a1b2c3d4e5f00005", TaskExecutionID: "te-1111-3rdparty", CommandID: "cmd-1111-3rdparty", DocumentName: "Install-3rdParty-Apps", Status: "SUCCESS", StatusDetail: "Success", StartTime: "2026-04-13T04:12:00Z", EndTime: strPtr("2026-04-13T04:16:00Z"), Output: "7Zip 24.09: Already installed, skipped.\nNotepadPlusPlus: Installed successfully."}, "we-0abc1111")
+	db.UpsertTaskInvocation(&types.TaskInvocation{InvocationID: "inv-1111-3p-006", InstanceID: "i-0a1b2c3d4e5f00006", TaskExecutionID: "te-1111-3rdparty", CommandID: "cmd-1111-3rdparty", DocumentName: "Install-3rdParty-Apps", Status: "SUCCESS", StatusDetail: "Success", StartTime: "2026-04-13T04:12:00Z", EndTime: strPtr("2026-04-13T04:17:00Z"), Output: "7Zip 24.09: Upgraded from 23.01.\nNotepadPlusPlus: Installed successfully."}, "we-0abc1111")
+
 	// Past SUCCESS execution (we-0abc1111) — Post-check
-	db.UpsertTaskInvocation(&types.TaskInvocation{InvocationID: "inv-1111-post-001", InstanceID: "i-0a1b2c3d4e5f00001", TaskExecutionID: "te-1111-post", CommandID: "cmd-1111-post", DocumentName: "AWS-RunPowerShellScript", Status: "SUCCESS", StatusDetail: "Success", StartTime: "2026-04-13T04:01:00Z", EndTime: strPtr("2026-04-13T04:05:00Z"), Output: "Post-check passed. All services healthy."}, "we-0abc1111")
-	db.UpsertTaskInvocation(&types.TaskInvocation{InvocationID: "inv-1111-post-002", InstanceID: "i-0a1b2c3d4e5f00002", TaskExecutionID: "te-1111-post", CommandID: "cmd-1111-post", DocumentName: "AWS-RunPowerShellScript", Status: "SUCCESS", StatusDetail: "Success", StartTime: "2026-04-13T04:01:00Z", EndTime: strPtr("2026-04-13T04:05:00Z"), Output: "Post-check passed. All services healthy."}, "we-0abc1111")
-	db.UpsertTaskInvocation(&types.TaskInvocation{InvocationID: "inv-1111-post-005", InstanceID: "i-0a1b2c3d4e5f00005", TaskExecutionID: "te-1111-post", CommandID: "cmd-1111-post", DocumentName: "AWS-RunPowerShellScript", Status: "SUCCESS", StatusDetail: "Success", StartTime: "2026-04-13T04:02:00Z", EndTime: strPtr("2026-04-13T04:06:00Z"), Output: "Post-check passed. All services healthy."}, "we-0abc1111")
-	db.UpsertTaskInvocation(&types.TaskInvocation{InvocationID: "inv-1111-post-006", InstanceID: "i-0a1b2c3d4e5f00006", TaskExecutionID: "te-1111-post", CommandID: "cmd-1111-post", DocumentName: "AWS-RunPowerShellScript", Status: "SUCCESS", StatusDetail: "Success", StartTime: "2026-04-13T04:02:00Z", EndTime: strPtr("2026-04-13T04:06:00Z"), Output: "Post-check passed. All services healthy."}, "we-0abc1111")
+	db.UpsertTaskInvocation(&types.TaskInvocation{InvocationID: "inv-1111-post-001", InstanceID: "i-0a1b2c3d4e5f00001", TaskExecutionID: "te-1111-post", CommandID: "cmd-1111-post", DocumentName: "AWS-RunPowerShellScript", Status: "SUCCESS", StatusDetail: "Success", StartTime: "2026-04-13T04:19:00Z", EndTime: strPtr("2026-04-13T04:23:00Z"), Output: "Post-check passed. All services healthy."}, "we-0abc1111")
+	db.UpsertTaskInvocation(&types.TaskInvocation{InvocationID: "inv-1111-post-002", InstanceID: "i-0a1b2c3d4e5f00002", TaskExecutionID: "te-1111-post", CommandID: "cmd-1111-post", DocumentName: "AWS-RunPowerShellScript", Status: "SUCCESS", StatusDetail: "Success", StartTime: "2026-04-13T04:19:00Z", EndTime: strPtr("2026-04-13T04:23:00Z"), Output: "Post-check passed. All services healthy."}, "we-0abc1111")
+	db.UpsertTaskInvocation(&types.TaskInvocation{InvocationID: "inv-1111-post-005", InstanceID: "i-0a1b2c3d4e5f00005", TaskExecutionID: "te-1111-post", CommandID: "cmd-1111-post", DocumentName: "AWS-RunPowerShellScript", Status: "SUCCESS", StatusDetail: "Success", StartTime: "2026-04-13T04:20:00Z", EndTime: strPtr("2026-04-13T04:24:00Z"), Output: "Post-check passed. All services healthy."}, "we-0abc1111")
+	db.UpsertTaskInvocation(&types.TaskInvocation{InvocationID: "inv-1111-post-006", InstanceID: "i-0a1b2c3d4e5f00006", TaskExecutionID: "te-1111-post", CommandID: "cmd-1111-post", DocumentName: "AWS-RunPowerShellScript", Status: "SUCCESS", StatusDetail: "Success", StartTime: "2026-04-13T04:20:00Z", EndTime: strPtr("2026-04-13T04:24:00Z"), Output: "Post-check passed. All services healthy."}, "we-0abc1111")
 
 	// FAILED staging execution (we-0abc4444) — Pre-check
 	db.UpsertTaskInvocation(&types.TaskInvocation{InvocationID: "inv-4444-pre-007", InstanceID: "i-0a1b2c3d4e5f00007", TaskExecutionID: "te-4444-pre", CommandID: "cmd-4444-pre", DocumentName: "AWS-RunShellScript", Status: "SUCCESS", StatusDetail: "Success", StartTime: "2026-04-23T03:01:00Z", EndTime: strPtr("2026-04-23T03:02:00Z"), Output: "Pre-check passed."}, "we-0abc4444")
@@ -610,13 +677,35 @@ mainSteps:
 		"i-0a1b2c3d4e5f00009", "i-0a1b2c3d4e5f00010",
 	})
 
+	// ─── Inventory Applications ────────────────────────────────────────────────
+	inventoryApps := []types.InventoryApplication{
+		// PROD-WEB-01: has both apps, older versions
+		{InstanceID: "i-0a1b2c3d4e5f00001", Name: "7-Zip", Version: "23.01", Publisher: "Igor Pavlov", Architecture: "x64", InstalledTime: "2025-11-15T10:00:00Z"},
+		{InstanceID: "i-0a1b2c3d4e5f00001", Name: "Notepad++", Version: "8.5.8", Publisher: "Notepad++ Team", Architecture: "x64", InstalledTime: "2025-10-20T14:00:00Z"},
+		{InstanceID: "i-0a1b2c3d4e5f00001", Name: "Microsoft Visual C++ 2015-2022 Redistributable (x64)", Version: "14.38.33130.0", Publisher: "Microsoft Corporation", Architecture: "x64", InstalledTime: "2025-06-01T08:00:00Z"},
+		// PROD-WEB-02: has 7-Zip but NOT Notepad++
+		{InstanceID: "i-0a1b2c3d4e5f00002", Name: "7-Zip", Version: "23.01", Publisher: "Igor Pavlov", Architecture: "x64", InstalledTime: "2025-11-15T10:30:00Z"},
+		{InstanceID: "i-0a1b2c3d4e5f00002", Name: "Microsoft Visual C++ 2015-2022 Redistributable (x64)", Version: "14.38.33130.0", Publisher: "Microsoft Corporation", Architecture: "x64", InstalledTime: "2025-06-01T08:00:00Z"},
+		// APP-SERVER-01: up-to-date versions
+		{InstanceID: "i-0a1b2c3d4e5f00003", Name: "7-Zip", Version: "24.09", Publisher: "Igor Pavlov", Architecture: "x64", InstalledTime: "2026-03-01T09:00:00Z"},
+		{InstanceID: "i-0a1b2c3d4e5f00003", Name: "Notepad++", Version: "8.7.1", Publisher: "Notepad++ Team", Architecture: "x64", InstalledTime: "2026-03-01T09:15:00Z"},
+		// APP-SERVER-02: has Notepad++ but not 7-Zip
+		{InstanceID: "i-0a1b2c3d4e5f00004", Name: "Notepad++", Version: "8.6.0", Publisher: "Notepad++ Team", Architecture: "x64", InstalledTime: "2026-01-10T11:00:00Z"},
+		// STAGING-01: both apps
+		{InstanceID: "i-0a1b2c3d4e5f00005", Name: "7-Zip", Version: "24.09", Publisher: "Igor Pavlov", Architecture: "x64", InstalledTime: "2026-04-01T07:00:00Z"},
+		{InstanceID: "i-0a1b2c3d4e5f00005", Name: "Notepad++", Version: "8.7.1", Publisher: "Notepad++ Team", Architecture: "x64", InstalledTime: "2026-04-01T07:15:00Z"},
+	}
+	for i := range inventoryApps {
+		db.UpsertInventoryApplication(&inventoryApps[i])
+	}
+
 	db.SetSetting("demo_mode", "true")
 	return nil
 }
 
 // ClearDemoData removes all cached data.
 func ClearDemoData(db *database.DB) {
-	tables := []string{"instances", "patch_states", "patches", "maintenance_windows", "window_tasks", "window_targets", "executions", "execution_tasks", "task_invocations", "baselines", "resource_groups", "resource_group_members", "ssm_documents"}
+	tables := []string{"instances", "patch_states", "patches", "maintenance_windows", "window_tasks", "window_targets", "executions", "execution_tasks", "task_invocations", "baselines", "resource_groups", "resource_group_members", "ssm_documents", "inventory_applications"}
 	for _, t := range tables {
 		db.Exec("DELETE FROM " + t)
 	}

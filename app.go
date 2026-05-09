@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	goruntime "runtime"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"gopkg.in/yaml.v3"
 
 	"patchops/internal/aws"
 	"patchops/internal/database"
@@ -245,6 +248,99 @@ func (a *App) GetSSMDocumentCached(documentName string) (*types.SSMDocumentDetai
 	return a.db.GetSSMDocument(documentName)
 }
 
+func (a *App) GetInstanceApplicationsCached(instanceId string) ([]types.InventoryApplication, error) {
+	apps, err := a.db.GetInstanceApplications(instanceId)
+	if err != nil {
+		return nil, err
+	}
+
+	// Build a map of package deployments targeting this instance from MW tasks
+	pkgTargets := a.resolvePackageTargets(instanceId)
+	if len(pkgTargets) == 0 {
+		return apps, nil
+	}
+
+	// Enrich apps with upgrade status
+	for i := range apps {
+		if target, ok := pkgTargets[database.NormalizeAppName(apps[i].Name)]; ok {
+			apps[i].TargetVersion = target.version
+			if target.version == "" || target.version == "latest" {
+				apps[i].UpgradeStatus = "unknown"
+				apps[i].TargetVersion = "latest"
+			} else if apps[i].Version == target.version {
+				apps[i].UpgradeStatus = "up_to_date"
+			} else {
+				apps[i].UpgradeStatus = "outdated"
+			}
+		}
+	}
+	return apps, nil
+}
+
+type pkgTarget struct {
+	name    string
+	version string
+}
+
+// resolvePackageTargets finds all aws:configurePackage deployments targeting an instance.
+func (a *App) resolvePackageTargets(instanceId string) map[string]pkgTarget {
+	targets := map[string]pkgTarget{}
+	windows, err := a.db.GetAllMaintenanceWindows()
+	if err != nil {
+		return targets
+	}
+	for _, mw := range windows {
+		if !mw.Enabled {
+			continue
+		}
+		// Check if this instance is targeted by this window
+		wTargets, _ := a.db.GetWindowTargets(mw.WindowID)
+		found := false
+		for _, tgt := range wTargets {
+			resolved, _ := a.db.ResolveTargetInstances(mw.WindowID, tgt.WindowTargetID)
+			for _, inst := range resolved {
+				if inst.InstanceID == instanceId {
+					found = true
+					break
+				}
+			}
+			if found {
+				break
+			}
+		}
+		if !found {
+			continue
+		}
+		// Parse package steps from window tasks
+		tasks, _ := a.db.GetWindowTasks(mw.WindowID)
+		for _, task := range tasks {
+			docName := task.TaskArn
+			if idx := strings.LastIndex(docName, "/"); idx >= 0 {
+				docName = docName[idx+1:]
+			}
+			doc, err := a.db.GetSSMDocument(docName)
+			if err != nil || doc == nil || doc.Content == "" {
+				continue
+			}
+			for _, step := range parsePackageSteps(doc.Content) {
+				version := step.Inputs.Version
+				// Resolve from Distributor manifest if not pinned
+				if version == "" {
+					pkgDoc, err := a.db.GetSSMDocument(step.Inputs.Name)
+					if err == nil && pkgDoc != nil && pkgDoc.Content != "" {
+						if v := parseManifestVersion(pkgDoc.Content); v != "" {
+							version = v
+						}
+					}
+				}
+				norm := database.NormalizeAppName(step.Inputs.Name)
+				targets[norm] = pkgTarget{name: step.Inputs.Name, version: version}
+			}
+		}
+	}
+	return targets
+}
+
 // ─── Resource Groups ──────────────────────────────────────────────────────────
 
 func (a *App) ListResourceGroups() ([]types.ResourceGroupDetail, error) {
@@ -334,6 +430,37 @@ func (a *App) GetPatchPreview() ([]types.PatchPreviewWindow, error) {
 			NextExecutionTime: mw.NextExecutionTime,
 		}
 
+		// Collect package steps from window tasks that reference documents with aws:configurePackage
+		var pkgSteps []packageStep
+		tasks, _ := a.db.GetWindowTasks(mw.WindowID)
+		for _, task := range tasks {
+			docName := task.TaskArn
+			// Extract doc name from ARN if needed
+			if idx := strings.LastIndex(docName, "/"); idx >= 0 {
+				docName = docName[idx+1:]
+			}
+			doc, err := a.db.GetSSMDocument(docName)
+			if err != nil || doc == nil || doc.Content == "" {
+				continue
+			}
+			steps := parsePackageSteps(doc.Content)
+			pkgSteps = append(pkgSteps, steps...)
+		}
+
+		// Resolve latest Distributor package versions from cached manifests
+		distributorVersions := map[string]string{} // package name → latest software version
+		for _, step := range pkgSteps {
+			if _, ok := distributorVersions[step.Inputs.Name]; ok {
+				continue
+			}
+			pkgDoc, err := a.db.GetSSMDocument(step.Inputs.Name)
+			if err == nil && pkgDoc != nil && pkgDoc.Content != "" {
+				if v := parseManifestVersion(pkgDoc.Content); v != "" {
+					distributorVersions[step.Inputs.Name] = v
+				}
+			}
+		}
+
 		for _, instID := range instanceIDs {
 			patches, _ := a.db.GetInstancePatches(instID)
 			// Filter to only Missing and Failed patches
@@ -343,7 +470,45 @@ func (a *App) GetPatchPreview() ([]types.PatchPreviewWindow, error) {
 					pending = append(pending, p)
 				}
 			}
-			if len(pending) == 0 {
+
+			// Build package updates for this instance
+			var pkgUpdates []types.PackageUpdate
+			for _, step := range pkgSteps {
+				installed := ""
+				app, err := a.db.GetInstanceApplicationByName(instID, step.Inputs.Name)
+				if err == nil && app != nil {
+					installed = app.Version
+				}
+				// Resolve target version: pinned in doc step > Distributor manifest > "latest"
+				targetVersion := step.Inputs.Version
+				if targetVersion == "" {
+					if dv, ok := distributorVersions[step.Inputs.Name]; ok {
+						targetVersion = dv
+					}
+				}
+				status := "unknown"
+				if installed == "" {
+					status = "not_installed"
+				} else if targetVersion != "" && targetVersion != "latest" {
+					if installed == targetVersion {
+						status = "up_to_date"
+					} else {
+						status = "outdated"
+					}
+				}
+				if targetVersion == "" {
+					targetVersion = "latest"
+				}
+				pkgUpdates = append(pkgUpdates, types.PackageUpdate{
+					PackageName:      step.Inputs.Name,
+					Action:           step.Inputs.Action,
+					TargetVersion:    targetVersion,
+					InstalledVersion: installed,
+					UpgradeStatus:    status,
+				})
+			}
+
+			if len(pending) == 0 && len(pkgUpdates) == 0 {
 				continue
 			}
 
@@ -386,14 +551,21 @@ func (a *App) GetPatchPreview() ([]types.PatchPreviewWindow, error) {
 				}
 			}
 
+			if pending == nil {
+				pending = []types.PatchDetail{}
+			}
+			if pkgUpdates == nil {
+				pkgUpdates = []types.PackageUpdate{}
+			}
 			preview.Instances = append(preview.Instances, types.PatchPreviewInstance{
-				InstanceID:   instID,
-				InstanceName: instName,
-				BaselineID:   baselineID,
-				Patches:      pending,
-				MissingCount: missingCount,
-				FailedCount:  failedCount,
-				LastScanTime: lastScan,
+				InstanceID:     instID,
+				InstanceName:   instName,
+				BaselineID:     baselineID,
+				Patches:        pending,
+				PackageUpdates: pkgUpdates,
+				MissingCount:   missingCount,
+				FailedCount:    failedCount,
+				LastScanTime:   lastScan,
 			})
 			preview.TotalMissing += missingCount
 			preview.TotalFailed += failedCount
@@ -409,6 +581,47 @@ func (a *App) GetPatchPreview() ([]types.PatchPreviewWindow, error) {
 		previews = []types.PatchPreviewWindow{}
 	}
 	return previews, nil
+}
+
+// parseManifestVersion extracts the software version from a Distributor package manifest (JSON).
+func parseManifestVersion(content string) string {
+	var manifest struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal([]byte(content), &manifest); err != nil {
+		return ""
+	}
+	return manifest.Version
+}
+
+// packageStep is a parsed aws:configurePackage step from an SSM document.
+type packageStep struct {
+	Action string `yaml:"action"`
+	Name   string `yaml:"name"`
+	Inputs struct {
+		Action  string `yaml:"action"`
+		Name    string `yaml:"name"`
+		Version string `yaml:"version"`
+	} `yaml:"inputs"`
+}
+
+// parsePackageSteps extracts aws:configurePackage steps from SSM document YAML content.
+func parsePackageSteps(content string) []packageStep {
+	// YAML forbids tabs for indentation; replace any that crept in (e.g. Go raw-string literals)
+	content = strings.ReplaceAll(content, "\t", "  ")
+	var doc struct {
+		MainSteps []packageStep `yaml:"mainSteps"`
+	}
+	if err := yaml.Unmarshal([]byte(content), &doc); err != nil {
+		return nil
+	}
+	var steps []packageStep
+	for _, s := range doc.MainSteps {
+		if s.Action == "aws:configurePackage" && s.Inputs.Name != "" {
+			steps = append(steps, s)
+		}
+	}
+	return steps
 }
 
 // ─── Maintenance Windows ──────────────────────────────────────────────────────
@@ -566,6 +779,14 @@ func (a *App) GetCommandOutput(commandId, instanceId string) (string, error) {
 
 // GetCommandSteps returns all plugins/steps for a command invocation with truncated output.
 func (a *App) GetCommandSteps(commandId, instanceId string) ([]types.CommandStep, error) {
+	// No AWS connection — return cached invocation output
+	if !a.aws.IsConfigured() {
+		inv, err := a.db.GetTaskInvocationByCommand(commandId, instanceId)
+		if err != nil || inv == nil {
+			return []types.CommandStep{{Name: "(cached)", Status: "Success", ResponseCode: 0, Output: "No output available."}}, nil
+		}
+		return []types.CommandStep{{Name: inv.DocumentName, Status: inv.StatusDetail, ResponseCode: 0, Output: inv.Output}}, nil
+	}
 	// Gated: SSM.ListCommandInvocations (with Details)
 	if err := a.gateway.Check("SSM", "ListCommandInvocations"); err != nil {
 		a.emitApiCall("SSM", "ListCommandInvocations", false)
@@ -579,6 +800,13 @@ func (a *App) GetCommandSteps(commandId, instanceId string) ([]types.CommandStep
 
 // GetStepOutput returns full output for a single step/plugin within a command invocation.
 func (a *App) GetStepOutput(commandId, instanceId, pluginName string) (string, error) {
+	if !a.aws.IsConfigured() {
+		inv, err := a.db.GetTaskInvocationByCommand(commandId, instanceId)
+		if err != nil || inv == nil {
+			return "No output available.", nil
+		}
+		return inv.Output, nil
+	}
 	if err := a.gateway.Check("SSM", "GetCommandInvocation"); err != nil {
 		a.emitApiCall("SSM", "GetCommandInvocation", false)
 		a.gateway.LogAudit("SSM", "GetCommandInvocation", false, commandId)
@@ -907,6 +1135,10 @@ func demoTaskParameters(taskId string) map[string][]string {
 			},
 			"workingDirectory":       {""},
 			"executionTimeout":       {"300"},
+		}
+	case "wt-prod-006":
+		return map[string][]string{
+			"executionTimeout":       {"3600"},
 		}
 	case "wt-stag-001":
 		return map[string][]string{

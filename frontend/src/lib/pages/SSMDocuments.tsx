@@ -10,8 +10,14 @@ interface Props {
   onNavigate?: (tab: TabId, context?: any) => void;
 }
 
+function sourceBadge(v: string) {
+  if (v === "custom") return <span className="badge badge-green">Custom</span>;
+  return <span className="badge badge-default">MW-Referenced</span>;
+}
+
 const columns = [
   { key: "document_name", label: "Name", sortable: true },
+  { key: "source", label: "Source", sortable: true, filterable: true, width: "140px", render: (v: string) => sourceBadge(v) },
   { key: "document_type", label: "Type", sortable: true, width: "120px" },
   { key: "status", label: "Status", sortable: true, width: "100px" },
   { key: "platforms_display", label: "Platforms", sortable: true, width: "160px" },
@@ -56,7 +62,7 @@ export default function SSMDocuments({ connected = false, onNavigate }: Props) {
           <h2>SSM Documents</h2>
           <InfoSheet title="SSM Documents">
             <h4>What is this page?</h4>
-            <p>Lists your custom SSM documents — automation runbooks, pre/post-patch scripts, and command documents owned by your account.</p>
+            <p>Lists your custom SSM documents and documents referenced by maintenance window tasks.</p>
             <h4>Document types</h4>
             <ul>
               <li><strong>Command</strong> — Run scripts on instances (e.g., pre-patch health checks)</li>
@@ -80,7 +86,7 @@ export default function SSMDocuments({ connected = false, onNavigate }: Props) {
         <DataTable
           columns={columns}
           rows={rows}
-          emptyMessage="No custom documents found"
+          emptyMessage="No documents found"
           onRowClick={onNavigate ? (row) => onNavigate("document-detail", { documentName: row.document_name }) : undefined}
         />
       )}

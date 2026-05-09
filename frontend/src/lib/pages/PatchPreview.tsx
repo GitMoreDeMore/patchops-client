@@ -48,39 +48,78 @@ interface UniquePatch {
   severity: string;
   status: string;
   cve_ids: string;
+  category: string;
   instances: string[];
 }
 
 function deduplicateWindow(pw: PatchPreviewWindow): UniquePatch[] {
   const map = new Map<string, UniquePatch>();
   for (const inst of pw.instances) {
-    for (const p of inst.patches) {
+    for (const p of (inst.patches || [])) {
       const key = p.kb_id || p.title;
       if (map.has(key)) {
         map.get(key)!.instances.push(inst.instance_name);
       } else {
-        map.set(key, { title: p.title, kb_id: p.kb_id, classification: p.classification, severity: p.severity, status: p.status, cve_ids: p.cve_ids, instances: [inst.instance_name] });
+        map.set(key, { title: p.title, kb_id: p.kb_id, classification: p.classification, severity: p.severity, status: p.status, cve_ids: p.cve_ids, category: "OS Patch", instances: [inst.instance_name] });
+      }
+    }
+    // Merge package updates as rows
+    for (const pkg of (inst.package_updates || [])) {
+      const key = `pkg:${pkg.package_name}`;
+      if (map.has(key)) {
+        map.get(key)!.instances.push(inst.instance_name);
+      } else {
+        map.set(key, {
+          title: pkg.package_name,
+          kb_id: "",
+          classification: pkg.action,
+          severity: "",
+          status: formatUpgradeStatus(pkg),
+          cve_ids: "",
+          category: "Package",
+          instances: [inst.instance_name],
+        });
       }
     }
   }
-  return [...map.values()].sort((a, b) => severityOrder(a.severity) - severityOrder(b.severity));
+  // Sort: OS patches by severity first, then packages at the end
+  return [...map.values()].sort((a, b) => {
+    if (a.category !== b.category) return a.category === "OS Patch" ? -1 : 1;
+    return severityOrder(a.severity) - severityOrder(b.severity);
+  });
+}
+
+function formatUpgradeStatus(pkg: { upgrade_status: string; installed_version: string; target_version: string }): string {
+  switch (pkg.upgrade_status) {
+    case "not_installed": return "Not Installed";
+    case "outdated": return `${pkg.installed_version} → ${pkg.target_version}`;
+    case "up_to_date": return "Up to Date";
+    default: return "Managed";
+  }
+}
+
+function CategoryPill({ category }: { category: string }) {
+  if (category === "Package") return <span className="badge badge-green">Package</span>;
+  return <span className="badge badge-default">OS Patch</span>;
 }
 
 const instancePatchColumns = [
+  { key: "category", label: "Category", sortable: true, filterable: true, width: "110px", render: (v: string) => <CategoryPill category={v} /> },
   { key: "title", label: "Patch", sortable: true, filterable: true },
   { key: "kb_id", label: "KB / Package", sortable: true, filterable: true, width: "120px" },
   { key: "classification", label: "Classification", sortable: true, filterable: true, width: "140px" },
-  { key: "severity", label: "Severity", sortable: true, filterable: true, width: "100px", render: (v: string) => <SeverityPill severity={v} /> },
+  { key: "severity", label: "Severity", sortable: true, filterable: true, width: "100px", render: (v: string) => v ? <SeverityPill severity={v} /> : <span className="text-secondary">—</span> },
   { key: "status", label: "Status", sortable: true, filterable: true, width: "90px", render: (v: string) => <StatusIndicator status={v} /> },
   { key: "cve_ids", label: "CVEs", sortable: true, filterable: true, width: "140px" },
 ];
 
 const windowPatchColumns = [
   { key: "window_name", label: "Maintenance Window", sortable: true, filterable: true, width: "160px", defaultHidden: true },
+  { key: "category", label: "Category", sortable: true, filterable: true, width: "110px", render: (v: string) => <CategoryPill category={v} /> },
   { key: "title", label: "Patch", sortable: true, filterable: true },
   { key: "kb_id", label: "KB / Package", sortable: true, filterable: true, width: "120px" },
   { key: "classification", label: "Classification", sortable: true, filterable: true, width: "140px" },
-  { key: "severity", label: "Severity", sortable: true, filterable: true, width: "100px", render: (v: string) => <SeverityPill severity={v} /> },
+  { key: "severity", label: "Severity", sortable: true, filterable: true, width: "100px", render: (v: string) => v ? <SeverityPill severity={v} /> : <span className="text-secondary">—</span> },
   { key: "status", label: "Status", sortable: true, filterable: true, width: "90px", render: (v: string) => <StatusIndicator status={v} /> },
   { key: "cve_ids", label: "CVEs", sortable: true, filterable: true, width: "140px" },
   { key: "instance_count", label: "Instances", sortable: true, width: "100px",
@@ -95,6 +134,7 @@ function WindowPatchTable({ pw }: { pw: PatchPreviewWindow }) {
   const rows = useMemo(() =>
     deduplicateWindow(pw).map(p => ({
       window_name: pw.window_name,
+      category: p.category,
       title: p.title,
       kb_id: p.kb_id,
       classification: p.classification,
@@ -121,7 +161,28 @@ function WindowPatchTable({ pw }: { pw: PatchPreviewWindow }) {
 
 function InstanceSection({ inst, onNavigate }: { inst: PatchPreviewInstance; onNavigate: Props["onNavigate"] }) {
   const [expanded, setExpanded] = useState(false);
-  const sorted = [...inst.patches].sort((a, b) => severityOrder(a.severity) - severityOrder(b.severity));
+  const rows = useMemo(() => {
+    const patchRows = [...(inst.patches || [])]
+      .sort((a, b) => severityOrder(a.severity) - severityOrder(b.severity))
+      .map(p => ({ category: "OS Patch", title: p.title, kb_id: p.kb_id, classification: p.classification, severity: p.severity, status: p.status, cve_ids: p.cve_ids }));
+    const pkgRows = (inst.package_updates || []).map(pkg => ({
+      category: "Package",
+      title: pkg.package_name,
+      kb_id: "",
+      classification: pkg.action,
+      severity: "",
+      status: formatUpgradeStatus(pkg),
+      cve_ids: "",
+    }));
+    return [...patchRows, ...pkgRows];
+  }, [inst]);
+
+  const pkgCount = (inst.package_updates || []).length;
+  const summary = [
+    inst.missing_count > 0 ? `${inst.missing_count} missing` : "",
+    inst.failed_count > 0 ? `${inst.failed_count} failed` : "",
+    pkgCount > 0 ? `${pkgCount} pkg${pkgCount !== 1 ? "s" : ""}` : "",
+  ].filter(Boolean).join(", ");
 
   return (
     <div className="pp-instance">
@@ -131,7 +192,7 @@ function InstanceSection({ inst, onNavigate }: { inst: PatchPreviewInstance; onN
           <span className="pp-inst-id mono">{inst.instance_id}</span>
         </div>
         <div className="pp-inst-right">
-          <span className="pp-inst-count">{inst.missing_count} missing{inst.failed_count > 0 ? `, ${inst.failed_count} failed` : ""}</span>
+          <span className="pp-inst-count">{summary}</span>
           <svg className={`target-chevron${expanded ? " open" : ""}`} width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
             <polyline points="6 9 12 15 18 9"/>
           </svg>
@@ -141,10 +202,10 @@ function InstanceSection({ inst, onNavigate }: { inst: PatchPreviewInstance; onN
         <div className="pp-patch-list">
           <DataTable
             columns={instancePatchColumns}
-            rows={sorted.map(p => ({ title: p.title, kb_id: p.kb_id, classification: p.classification, severity: p.severity, status: p.status, cve_ids: p.cve_ids }))}
+            rows={rows}
             columnToggle
             columnToggleKey="pp-instance-patches"
-            emptyMessage="No pending patches"
+            emptyMessage="No pending patches or packages"
           />
           <button className="pp-view-server" onClick={() => onNavigate("server-detail", { instanceId: inst.instance_id, instanceName: inst.instance_name })}>
             View Server Detail
@@ -255,7 +316,7 @@ function WindowSection({ pw, onNavigate }: { pw: PatchPreviewWindow; onNavigate:
             </div>
           )
         ) : (
-          <div className="pp-empty">No pending patches for this window's targets.</div>
+          <div className="pp-empty">No pending patches or package updates for this window's targets.</div>
         )}
       </>)}
     </div>
@@ -263,7 +324,7 @@ function WindowSection({ pw, onNavigate }: { pw: PatchPreviewWindow; onNavigate:
 }
 
 export default function PatchPreview({ connected = false, onNavigate }: Props) {
-  const { syncGen, refresh, refreshing, lastUpdated } = useSyncRefresh(["windows", "compliance", "patches"]);
+  const { syncGen, refresh, refreshing, lastUpdated } = useSyncRefresh(["windows", "compliance", "patches", "inventory"]);
   const [previews, setPreviews] = useState<PatchPreviewWindow[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -289,7 +350,7 @@ export default function PatchPreview({ connected = false, onNavigate }: Props) {
     const seen = new Map<string, { severity: string; status: string; instanceCount: number }>();
     for (const pw of previews) {
       for (const inst of pw.instances) {
-        for (const p of inst.patches) {
+        for (const p of (inst.patches || [])) {
           const key = p.kb_id ? p.kb_id : p.title;
           if (seen.has(key)) {
             seen.get(key)!.instanceCount++;
@@ -300,6 +361,18 @@ export default function PatchPreview({ connected = false, onNavigate }: Props) {
       }
     }
     return seen;
+  }, [previews]);
+
+  const totalPackages = useMemo(() => {
+    const seen = new Set<string>();
+    for (const pw of previews) {
+      for (const inst of pw.instances) {
+        for (const pkg of (inst.package_updates || [])) {
+          seen.add(pkg.package_name);
+        }
+      }
+    }
+    return seen.size;
   }, [previews]);
 
   const totalUnique = uniquePatches.size;
@@ -322,7 +395,7 @@ export default function PatchPreview({ connected = false, onNavigate }: Props) {
           <h2>Patch Preview</h2>
           <InfoSheet title="Patch Preview">
             <h4>What is this page?</h4>
-            <p>Shows all patches expected to be installed during upcoming maintenance windows. This gives you a pre-execution view of what will change across your fleet.</p>
+            <p>Shows all patches and 3rd-party package updates expected during upcoming maintenance windows. This gives you a pre-execution view of what will change across your fleet.</p>
             <h4>How it works</h4>
             <ul>
               <li>Each enabled maintenance window is shown with its target instances</li>
@@ -365,6 +438,12 @@ export default function PatchPreview({ connected = false, onNavigate }: Props) {
                 <span className="pp-summary-label">{sev}</span>
               </div>
             ))}
+            {totalPackages > 0 && (
+              <div className="pp-summary-item">
+                <span className="pp-summary-value" style={{ color: "var(--badge-green)" }}>{totalPackages}</span>
+                <span className="pp-summary-label">Packages</span>
+              </div>
+            )}
           </div>
 
           {previews.map(pw => (
