@@ -77,6 +77,10 @@ const COMMAND_MAP: Record<string, string> = {
   get_instance_applications_cached: "GetInstanceApplicationsCached",
   // Patch Preview
   get_patch_preview: "GetPatchPreview",
+  // Attention
+  get_attention_items: "GetAttentionItems",
+  get_attention_config: "GetAttentionConfig",
+  set_attention_config: "SetAttentionConfig",
   // Search
   global_search: "GlobalSearch",
   // Graph
@@ -135,6 +139,7 @@ const PARAM_ORDER: Record<string, string[]> = {
   GlobalSearch: ["query"],
   GetResourceRelationships: ["nodeType", "nodeId"],
   SetSyncInterval: ["seconds"],
+  SetAttentionConfig: ["cfg"],
   StartPatchMonitor: ["windowId"],
   ToggleAction: ["service", "action", "enabled"],
   SyncCategories: ["categories"],

@@ -13,9 +13,6 @@ import PatchBaselines from "./lib/pages/PatchBaselines";
 import ResourceGroups from "./lib/pages/ResourceGroups";
 import PatchCompliance from "./lib/pages/PatchCompliance";
 import MaintenanceWindows from "./lib/pages/MaintenanceWindows";
-import WindowDetail from "./lib/pages/WindowDetail";
-import ExecutionHistory from "./lib/pages/ExecutionHistory";
-import LiveMonitor from "./lib/pages/LiveMonitor";
 import Settings from "./lib/pages/Settings";
 import PatchingCalendar from "./lib/pages/PatchingCalendar";
 import RelationshipGraph from "./lib/pages/RelationshipGraph";
@@ -49,18 +46,19 @@ export default function App() {
   const [resizingConsole, setResizingConsole] = useState(false);
   const [selectedInstanceId, setSelectedInstanceId] = useState("");
   const [selectedBaselineId, setSelectedBaselineId] = useState("");
-  const [selectedWindowId, setSelectedWindowId] = useState("");
   const [selectedDocumentName, setSelectedDocumentName] = useState("");
   const [expandId, setExpandId] = useState<string | undefined>(undefined);
-  const [execWindowId, setExecWindowId] = useState("");
-  const [execExecutionId, setExecExecutionId] = useState("");
-  const [execNavGen, setExecNavGen] = useState(0);
-  const [autoStartMonitorWindowId, setAutoStartMonitorWindowId] = useState("");
+  const [mwAutoSelectWindowId, setMwAutoSelectWindowId] = useState("");
+  const [mwAutoStartMonitorWindowId, setMwAutoStartMonitorWindowId] = useState("");
+  const [mwAutoTab, setMwAutoTab] = useState<string>("");
+  const [mwAutoExecutionId, setMwAutoExecutionId] = useState("");
   const [globalNotifs, setGlobalNotifs] = useState<GlobalNotification[]>([]);
   const [isMaximized, setIsMaximized] = useState(false);
   const [platform, setPlatform] = useState("windows");
   const [detailLabel, setDetailLabel] = useState("");
   const [verbose, setVerbose] = useState(() => localStorage.getItem("verbose_logging") === "true");
+  const [attentionCount, setAttentionCount] = useState(0);
+  const [complianceAutoFilter, setComplianceAutoFilter] = useState("");
 
   function setGlobalNotif(notif: GlobalNotification) {
     setGlobalNotifs(prev => {
@@ -148,7 +146,7 @@ export default function App() {
           severity: "warning",
           message: "Patching is in progress.",
           actionLabel: "View Live Monitor",
-          onAction: () => setActiveTab("live-monitor"),
+          onAction: () => { setMwAutoStartMonitorWindowId(p.window_id || ""); setActiveTab("maintenance-windows"); },
         });
       } else if (p.state === "done" || p.state === "error" || p.state === "stopped" || p.state === "completed") {
         clearGlobalNotif("patch-running");
@@ -182,16 +180,16 @@ export default function App() {
         const result = await invoke<[string, string] | null>("GetActiveWindowName");
         if (result) {
           const [windowId, windowName] = result;
-          setAutoStartMonitorWindowId(windowId);
+          setMwAutoStartMonitorWindowId(windowId);
           setGlobalNotif({
             id: "patch-running",
             severity: "warning",
             message: `"${windowName}" maintenance window is currently running.`,
             actionLabel: "View Live Monitor",
-            onAction: () => setActiveTab("live-monitor"),
+            onAction: () => { setMwAutoStartMonitorWindowId(windowId); setActiveTab("maintenance-windows"); },
           });
         } else {
-          setAutoStartMonitorWindowId("");
+          setMwAutoStartMonitorWindowId("");
           clearGlobalNotif("patch-running");
         }
       } catch { /* ignore */ }
@@ -255,7 +253,6 @@ export default function App() {
     "server-detail": "compliance",
     "baseline-detail": "baselines",
     "document-detail": "documents",
-    "window-detail": "maintenance-windows",
   };
 
   const PARENT_LABEL: Record<string, string> = {
@@ -279,14 +276,13 @@ export default function App() {
       setSelectedDocumentName(context.documentName);
       setDetailLabel(context.documentName);
     }
-    if (tab === "window-detail" && context?.windowId) {
-      setSelectedWindowId(context.windowId);
-      setDetailLabel(context.windowName || context.windowId);
+    if (tab === "maintenance-windows" && context?.windowId) {
+      setMwAutoSelectWindowId(context.windowId);
+      setMwAutoTab(context.tab || "");
+      setMwAutoExecutionId(context.executionId || "");
     }
-    if (tab === "executions" && context?.windowId) {
-      setExecWindowId(context.windowId);
-      setExecExecutionId(context.executionId || "");
-      setExecNavGen(g => g + 1);
+    if (tab === "compliance") {
+      setComplianceAutoFilter(context?.filter || "");
     }
     setExpandId(context?.expandId);
     setActiveTab(tab);
@@ -376,6 +372,7 @@ export default function App() {
             headerless={platform !== "darwin"}
             collapsed={sidebarCollapsed}
             onToggleCollapse={() => setSidebarCollapsed(c => !c)}
+            attentionCount={attentionCount}
           />
           <div className="resize-handle-v" onMouseDown={startSidebarResize} />
         </div>
@@ -390,22 +387,19 @@ export default function App() {
                 { label: detailLabel || activeTab },
               ]} />
             )}
-            {activeTab === "dashboard" && <FleetDashboard connected={connected} onNavigate={navigate} />}
+            {activeTab === "dashboard" && <FleetDashboard connected={connected} onNavigate={navigate} onAttentionCount={setAttentionCount} />}
             {activeTab === "server-detail" && <ServerDetail instanceId={selectedInstanceId} onNavigate={navigate} />}
             {activeTab === "baseline-detail" && <BaselineDetail baselineId={selectedBaselineId} />}
             {activeTab === "baselines" && <PatchBaselines connected={connected} onNavigate={navigate} />}
             {activeTab === "documents" && <SSMDocuments connected={connected} onNavigate={navigate} />}
             {activeTab === "document-detail" && <DocumentDetail documentName={selectedDocumentName} />}
             {activeTab === "resource-groups" && <ResourceGroups connected={connected} onNavigate={navigate} expandId={expandId} />}
-            {activeTab === "compliance" && <PatchCompliance connected={connected} onNavigate={navigate} />}
-            {activeTab === "maintenance-windows" && <MaintenanceWindows connected={connected} onNavigate={navigate} />}
-            {activeTab === "window-detail" && <WindowDetail windowId={selectedWindowId} onNavigate={navigate} />}
-            {activeTab === "executions" && <ExecutionHistory key={execNavGen} connected={connected} defaultWindowId={execWindowId} defaultExecutionId={execExecutionId} />}
-            {activeTab === "live-monitor" && <LiveMonitor connected={connected} demoMode={demoMode} autoStartWindowId={autoStartMonitorWindowId} />}
+            {activeTab === "compliance" && <PatchCompliance connected={connected} onNavigate={navigate} autoFilter={complianceAutoFilter} />}
+            {activeTab === "maintenance-windows" && <MaintenanceWindows connected={connected} demoMode={demoMode} onNavigate={navigate} autoSelectWindowId={mwAutoSelectWindowId} autoStartMonitorWindowId={mwAutoStartMonitorWindowId} autoTab={mwAutoTab} autoExecutionId={mwAutoExecutionId} />}
             {activeTab === "calendar" && (
               <PatchingCalendar
-                onNavigateToExecution={(windowId) => { setExecWindowId(windowId); setActiveTab("executions"); setTimeout(() => setExecWindowId(""), 100); }}
-                onNavigateToWindow={(windowId, windowName) => { navigate("window-detail", { windowId, windowName }); }}
+                onNavigateToExecution={(windowId) => { setMwAutoSelectWindowId(windowId); setActiveTab("maintenance-windows"); }}
+                onNavigateToWindow={(windowId, windowName) => { navigate("maintenance-windows", { windowId, windowName }); }}
               />
             )}
             {activeTab === "relationship-graph" && <RelationshipGraph onNavigate={navigate} />}

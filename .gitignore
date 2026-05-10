@@ -1,3 +1,6 @@
+# Taskfile
+.task/
+
 # Go
 /build/bin/
 *.exe

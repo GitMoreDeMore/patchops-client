@@ -61,12 +61,12 @@ type Gateway struct {
 	config         AllowedActions
 	sessionOverrides map[string]bool // "SERVICE.ACTION" -> allowed (session-only, not persisted)
 	configPath     string
-	db             *database.DB
+	db             database.Store
 }
 
 // New creates a new Gateway. If the config file is missing or invalid,
 // the gateway starts in a locked state with no actions allowed.
-func New(db *database.DB) (*Gateway, error) {
+func New(db database.Store) (*Gateway, error) {
 	g := &Gateway{
 		db:               db,
 		sessionOverrides: make(map[string]bool),

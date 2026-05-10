@@ -18,8 +18,8 @@ type EmitFunc func(event string, data interface{})
 
 // Monitor polls a running maintenance window execution and emits status updates.
 type Monitor struct {
-	aws     *awsclient.Client
-	gateway *gateway.Gateway
+	aws     awsclient.AWSClient
+	gateway gateway.Checker
 	emit    EmitFunc
 	mu      sync.Mutex
 	cancel  context.CancelFunc
@@ -27,7 +27,7 @@ type Monitor struct {
 }
 
 // New creates a new Monitor.
-func New(aws *awsclient.Client, gw *gateway.Gateway, emit EmitFunc) *Monitor {
+func New(aws awsclient.AWSClient, gw gateway.Checker, emit EmitFunc) *Monitor {
 	return &Monitor{
 		aws:     aws,
 		gateway: gw,

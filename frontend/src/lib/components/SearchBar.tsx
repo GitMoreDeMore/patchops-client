@@ -119,6 +119,8 @@ export default function SearchBar({ onNavigate }: Props) {
       onNavigate(r.nav_tab as TabId, { baselineId: r.nav_context });
     } else if (r.nav_tab === "document-detail" && r.nav_context) {
       onNavigate(r.nav_tab as TabId, { documentName: r.nav_context });
+    } else if (r.nav_tab === "maintenance-windows" && r.nav_context) {
+      onNavigate(r.nav_tab as TabId, { windowId: r.nav_context });
     } else if (r.nav_context) {
       onNavigate(r.nav_tab as TabId, { expandId: r.nav_context });
     } else {

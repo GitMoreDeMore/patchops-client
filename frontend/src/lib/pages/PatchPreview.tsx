@@ -273,7 +273,7 @@ function WindowSection({ pw, onNavigate }: { pw: PatchPreviewWindow; onNavigate:
       <div className="pp-window-header" onClick={() => setExpanded(e => !e)} style={{ cursor: "pointer" }}>
         <div className="pp-window-left">
           <h3 className="pp-window-name"
-            onClick={(e) => { e.stopPropagation(); onNavigate("window-detail", { windowId: pw.window_id, windowName: pw.window_name }); }}>
+            onClick={(e) => { e.stopPropagation(); onNavigate("maintenance-windows", { windowId: pw.window_id, windowName: pw.window_name }); }}>
             {pw.window_name}
           </h3>
           <span className="pp-window-schedule mono">{pw.schedule}</span>

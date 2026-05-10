@@ -414,6 +414,42 @@ type InstanceComplianceDelta struct {
 	Patches          []PatchDetail `json:"patches"`
 }
 
+// AttentionCategoryConfig controls a single attention category.
+type AttentionCategoryConfig struct {
+	Enabled      bool `json:"enabled"`
+	LookbackDays int  `json:"lookback_days,omitempty"` // only used by failed_executions
+	Threshold    int  `json:"threshold"`               // minimum count before showing
+}
+
+// AttentionConfig holds per-category configuration for the Needs Attention section.
+type AttentionConfig struct {
+	FailedExecutions AttentionCategoryConfig `json:"failed_executions"`
+	NonCompliant     AttentionCategoryConfig `json:"non_compliant"`
+	FailedPatches    AttentionCategoryConfig `json:"failed_patches"`
+	OfflineInstances AttentionCategoryConfig `json:"offline_instances"`
+}
+
+// DefaultAttentionConfig returns the default configuration.
+func DefaultAttentionConfig() AttentionConfig {
+	return AttentionConfig{
+		FailedExecutions: AttentionCategoryConfig{Enabled: true, LookbackDays: 7, Threshold: 1},
+		NonCompliant:     AttentionCategoryConfig{Enabled: true, Threshold: 1},
+		FailedPatches:    AttentionCategoryConfig{Enabled: true, Threshold: 1},
+		OfflineInstances: AttentionCategoryConfig{Enabled: true, Threshold: 1},
+	}
+}
+
+// AttentionItem represents a single actionable item that needs user attention.
+type AttentionItem struct {
+	ID          string `json:"id"`
+	Severity    string `json:"severity"`    // "critical", "warning", "info"
+	Category    string `json:"category"`    // "execution", "compliance", "instance", "patch"
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	NavTab      string `json:"nav_tab"`
+	NavContext  string `json:"nav_context,omitempty"`
+}
+
 // SearchResult is returned by the global search function.
 type SearchResult struct {
 	ID       string `json:"id"`

@@ -9,6 +9,7 @@ import InfoSheet from "../components/InfoSheet";
 interface Props {
   connected?: boolean;
   onNavigate: (tab: TabId, context?: any) => void;
+  autoFilter?: string;
 }
 
 function ScanAge({ value }: { value: string | null }) {
@@ -41,24 +42,32 @@ const columns = [
   { key: "agent_version", label: "SSM Agent", sortable: true, filterable: true, width: "120px" },
 ];
 
-export default function PatchCompliance({ connected = false, onNavigate }: Props) {
+export default function PatchCompliance({ connected = false, onNavigate, autoFilter }: Props) {
   const { syncGen, refresh, refreshing, lastUpdated } = useSyncRefresh(["compliance", "instances"]);
   const [items, setItems] = useState<PatchComplianceItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [filter, setFilter] = useState<string>("all");
+  const [filter, setFilter] = useState<string>(autoFilter || "all");
 
-  const filtered = useMemo(() =>
-    filter === "all" ? items : items.filter(i => i.compliance_status === filter),
-    [items, filter]
-  );
+  const filtered = useMemo(() => {
+    if (filter === "all") return items;
+    if (filter === "FAILED") return items.filter(i => i.failed_count > 0);
+    if (filter === "OFFLINE") return items.filter(i => i.state === "stopped");
+    return items.filter(i => i.compliance_status === filter);
+  }, [items, filter]);
   const compliantCount = useMemo(() => items.filter(i => i.compliance_status === "COMPLIANT").length, [items]);
   const nonCompliantCount = useMemo(() => items.filter(i => i.compliance_status === "NON_COMPLIANT").length, [items]);
   const unmanagedCount = useMemo(() => items.filter(i => i.compliance_status === "Unmanaged").length, [items]);
+  const failedCount = useMemo(() => items.filter(i => i.failed_count > 0).length, [items]);
+  const offlineCount = useMemo(() => items.filter(i => i.state === "stopped").length, [items]);
   const displayRows = useMemo(() =>
     filtered.map(i => ({ ...i, display_name: i.instance_name || i.instance_id, display_baseline: i.baseline_name || i.baseline_id })),
     [filtered]
   );
+
+  useEffect(() => {
+    if (autoFilter) setFilter(autoFilter);
+  }, [autoFilter]);
 
   useEffect(() => {
     if (connected) load();
@@ -159,6 +168,16 @@ export default function PatchCompliance({ connected = false, onNavigate }: Props
               <button className={`filter-btn${filter === "NON_COMPLIANT" ? " active" : ""}`} onClick={() => setFilter("NON_COMPLIANT")}>
                 Non-Compliant ({nonCompliantCount})
               </button>
+              {failedCount > 0 && (
+                <button className={`filter-btn${filter === "FAILED" ? " active" : ""}`} onClick={() => setFilter("FAILED")}>
+                  Failed Installs ({failedCount})
+                </button>
+              )}
+              {offlineCount > 0 && (
+                <button className={`filter-btn${filter === "OFFLINE" ? " active" : ""}`} onClick={() => setFilter("OFFLINE")}>
+                  Offline ({offlineCount})
+                </button>
+              )}
               {unmanagedCount > 0 && (
                 <button className={`filter-btn${filter === "Unmanaged" ? " active" : ""}`} onClick={() => setFilter("Unmanaged")}>
                   Unmanaged ({unmanagedCount})
