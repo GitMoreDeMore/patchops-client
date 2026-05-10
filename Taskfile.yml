@@ -122,7 +122,28 @@ tasks:
     env:
       CGO_ENABLED: "1"
     cmds:
-      - go test ./...
+      - go test -race ./...
+
+  test:coverage:
+    desc: Run Go tests with coverage report
+    env:
+      CGO_ENABLED: "1"
+    cmds:
+      - go test -race -coverprofile=coverage.out ./...
+      - go tool cover -func=coverage.out
+
+  frontend:test:
+    desc: Run frontend tests
+    dir: frontend
+    deps: [frontend:install]
+    cmds:
+      - npm test
+
+  test:all:
+    desc: Run all Go + frontend tests
+    cmds:
+      - task: test
+      - task: frontend:test
 
   # ─── Utilities ────────────────────────────────────────────────────────────────
 

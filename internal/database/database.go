@@ -862,10 +862,9 @@ func (db *DB) GetRecentExecutions(limit int) ([]types.ExecutionRecord, error) {
 // ─── Execution Tasks ─────────────────────────────────────────────────────────
 
 
-// HasExecutionTasks returns true if an execution already has tasks synced.
 // HasCompletedExecutionTasks returns true if the execution has tasks AND all tasks are in a terminal state.
 // This prevents skipping re-sync for executions whose tasks were captured mid-flight.
-func HasCompletedExecutionTasks(db *DB, executionID string) bool {
+func (db *DB) HasCompletedExecutionTasks(executionID string) bool {
 	var total, pending int
 	db.conn.QueryRow("SELECT COUNT(*) FROM execution_tasks WHERE execution_id = ?", executionID).Scan(&total)
 	if total == 0 {
@@ -1678,6 +1677,14 @@ func (db *DB) GetAuditLog(limit int) ([]AuditEntry, error) {
 		entries = []AuditEntry{}
 	}
 	return entries, nil
+}
+
+// ClearAllData deletes all rows from every data table (used by demo mode).
+func (db *DB) ClearAllData() {
+	tables := []string{"instances", "patch_states", "patches", "maintenance_windows", "window_tasks", "window_targets", "executions", "execution_tasks", "task_invocations", "baselines", "resource_groups", "resource_group_members", "ssm_documents", "inventory_applications"}
+	for _, t := range tables {
+		db.conn.Exec("DELETE FROM " + t)
+	}
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────

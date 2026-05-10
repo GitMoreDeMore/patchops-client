@@ -9,7 +9,7 @@ import (
 )
 
 // SeedDemoData populates the database with realistic sample data matching the original Tauri demo.
-func SeedDemoData(db *database.DB) error {
+func SeedDemoData(db database.Store) error {
 	// Clear existing data first
 	ClearDemoData(db)
 
@@ -704,11 +704,8 @@ mainSteps:
 }
 
 // ClearDemoData removes all cached data.
-func ClearDemoData(db *database.DB) {
-	tables := []string{"instances", "patch_states", "patches", "maintenance_windows", "window_tasks", "window_targets", "executions", "execution_tasks", "task_invocations", "baselines", "resource_groups", "resource_group_members", "ssm_documents", "inventory_applications"}
-	for _, t := range tables {
-		db.Exec("DELETE FROM " + t)
-	}
+func ClearDemoData(db database.Store) {
+	db.ClearAllData()
 	db.SetSetting("demo_mode", "false")
 }
 

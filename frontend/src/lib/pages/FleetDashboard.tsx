@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from "react";
 import { invoke } from "../wails";
-import type { FleetSummary, ManagedInstance, ExecutionRecord, MaintenanceWindow, PatchComplianceItem, TabId } from "../types";
+import type { FleetSummary, ManagedInstance, ExecutionRecord, MaintenanceWindow, PatchComplianceItem, AttentionItem, AttentionConfig, TabId } from "../types";
 import type { PageNotification } from "../notifications";
 import { useSyncRefresh } from "../useSyncRefresh";
 import SummaryCard from "../components/SummaryCard";
@@ -14,9 +14,11 @@ import BarChart from "../components/BarChart";
 interface Props {
   connected?: boolean;
   onNavigate: (tab: TabId, context?: any) => void;
+  onAttentionCount?: (count: number) => void;
 }
 
 const DISMISSED_KEY = "dismissed_fleet_notices";
+const ATTENTION_COLLAPSED_KEY = "patchops:attention-collapsed";
 
 const renderStatus = (v: string) => <StatusIndicator status={v} />;
 
@@ -50,7 +52,18 @@ interface InstanceRow extends ManagedInstance {
   compliance_status: string;
 }
 
-export default function FleetDashboard({ connected = false, onNavigate }: Props) {
+function AttentionIcon({ category }: { category: string }) {
+  return (
+    <svg className="attention-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      {category === "execution" && <><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></>}
+      {category === "compliance" && <><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></>}
+      {category === "instance" && <><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><circle cx="6" cy="6" r="1"/><circle cx="6" cy="18" r="1"/></>}
+      {category === "patch" && <><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></>}
+    </svg>
+  );
+}
+
+export default function FleetDashboard({ connected = false, onNavigate, onAttentionCount }: Props) {
   const { syncGen, refresh, refreshing, lastUpdated } = useSyncRefresh(["instances", "compliance", "windows", "executions"]);
   const [summary, setSummary] = useState<FleetSummary | null>(null);
   const [instances, setInstances] = useState<InstanceRow[]>([]);
@@ -58,8 +71,11 @@ export default function FleetDashboard({ connected = false, onNavigate }: Props)
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [notices, setNotices] = useState<PageNotification[]>([]);
+  const [attentionItems, setAttentionItems] = useState<AttentionItem[]>([]);
+  const [attentionCollapsed, setAttentionCollapsed] = useState(() => localStorage.getItem(ATTENTION_COLLAPSED_KEY) === "true");
   const [windowNames, setWindowNames] = useState<Record<string, string>>({});
   const [windowOps, setWindowOps] = useState<Record<string, string>>({});
+  const [attentionCfg, setAttentionCfg] = useState<AttentionConfig | null>(null);
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(getDismissed);
 
 
@@ -175,6 +191,21 @@ export default function FleetDashboard({ connected = false, onNavigate }: Props)
       setExecutions(allExecs);
 
       loadUpcomingWindows(wins);
+
+      // Load attention items + config
+      try {
+        const [attn, cfg] = await Promise.all([
+          invoke<AttentionItem[]>("get_attention_items"),
+          invoke<AttentionConfig>("get_attention_config"),
+        ]);
+        setAttentionItems(attn || []);
+        setAttentionCfg(cfg);
+        onAttentionCount?.(attn?.length || 0);
+      } catch (attnErr) {
+        console.error("[attention] failed to load:", attnErr);
+        setAttentionItems([]);
+        onAttentionCount?.(0);
+      }
     } catch (e) {
       setError(`${e}`);
     } finally {
@@ -248,6 +279,29 @@ export default function FleetDashboard({ connected = false, onNavigate }: Props)
     [executions, windowNames, windowOps]
   );
 
+  function toggleAttentionCollapsed() {
+    setAttentionCollapsed(prev => {
+      localStorage.setItem(ATTENTION_COLLAPSED_KEY, String(!prev));
+      return !prev;
+    });
+  }
+
+  function handleAttentionClick(item: AttentionItem) {
+    if (!item.nav_context) {
+      onNavigate(item.nav_tab as TabId);
+      return;
+    }
+    // execution items encode windowId|tab|executionId
+    if (item.nav_context.includes("|")) {
+      const [windowId, tab, executionId] = item.nav_context.split("|");
+      onNavigate(item.nav_tab as TabId, { windowId, tab, executionId });
+    } else if (item.nav_tab === "compliance") {
+      onNavigate(item.nav_tab as TabId, { filter: item.nav_context });
+    } else {
+      onNavigate(item.nav_tab as TabId, { instanceId: item.nav_context });
+    }
+  }
+
   const visibleNotices = notices.filter(n => !dismissedIds.has(n.id));
 
   if (!connected) {
@@ -317,6 +371,59 @@ export default function FleetDashboard({ connected = false, onNavigate }: Props)
             </div>
           </div>
         </div>
+
+        {attentionItems.length > 0 && (
+          <div className="attention-section">
+            <button className="attention-header" onClick={toggleAttentionCollapsed}>
+              <span className="attention-header-left">
+                <svg className="attention-alert-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+                  <line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>
+                </svg>
+                <span className="attention-title">Needs Attention</span>
+                <span className="attention-count">{attentionItems.length}</span>
+                {attentionCfg && (() => {
+                  const disabled = ([
+                    { key: "failed_executions" as const, label: "Failed Executions" },
+                    { key: "non_compliant" as const, label: "Non-Compliant" },
+                    { key: "failed_patches" as const, label: "Failed Patches" },
+                    { key: "offline_instances" as const, label: "Offline" },
+                  ]).filter(c => !attentionCfg[c.key].enabled);
+                  if (disabled.length === 0) return null;
+                  return (
+                    <span className="attention-cfg-status">
+                      <span className="attention-cfg-status-label">Hidden:</span>
+                      {disabled.map(c => (
+                        <span key={c.key} className="attention-cfg-pill off">{c.label}</span>
+                      ))}
+                    </span>
+                  );
+                })()}
+              </span>
+              <svg className={`attention-chevron${attentionCollapsed ? " collapsed" : ""}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <polyline points="6 9 12 15 18 9"/>
+              </svg>
+            </button>
+            {!attentionCollapsed && (
+              <div className="attention-list">
+                {attentionItems.map(item => (
+                  <button key={item.id} className="attention-item" onClick={() => handleAttentionClick(item)}>
+                    <span className={`attention-dot severity-${item.severity}`} />
+                    <AttentionIcon category={item.category} />
+                    <span className="attention-item-content">
+                      <span className="attention-item-title">{item.title}</span>
+                      <span className="attention-item-desc">{item.description}</span>
+                    </span>
+                    <svg className="attention-item-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <polyline points="9 18 15 12 9 6"/>
+                    </svg>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="cards-row">
           <SummaryCard label="Total Instances" value={summary.total_instances} color="default" />
           <SummaryCard label="Compliant" value={summary.compliant_count} color="green" />
@@ -411,12 +518,7 @@ export default function FleetDashboard({ connected = false, onNavigate }: Props)
             rows={executionRows}
             emptyMessage="No executions"
             onRowClick={(row) => {
-              const s = (row.status || "").toUpperCase();
-              if (s === "IN_PROGRESS" || s === "PENDING") {
-                onNavigate("live-monitor", { windowId: row.window_id });
-              } else {
-                onNavigate("executions", { windowId: row.window_id, executionId: row.window_execution_id });
-              }
+              onNavigate("maintenance-windows", { windowId: row.window_id, tab: "history", executionId: row.window_execution_id });
             }}
             columnToggle
             columnToggleKey="fleet-executions"

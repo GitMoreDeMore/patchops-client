@@ -352,6 +352,29 @@ export interface SSMDocumentDetail extends SSMDocument {
   content: string;
 }
 
+export interface AttentionItem {
+  id: string;
+  severity: "critical" | "warning" | "info";
+  category: "execution" | "compliance" | "instance" | "patch";
+  title: string;
+  description: string;
+  nav_tab: string;
+  nav_context?: string;
+}
+
+export interface AttentionCategoryConfig {
+  enabled: boolean;
+  lookback_days?: number;
+  threshold: number;
+}
+
+export interface AttentionConfig {
+  failed_executions: AttentionCategoryConfig;
+  non_compliant: AttentionCategoryConfig;
+  failed_patches: AttentionCategoryConfig;
+  offline_instances: AttentionCategoryConfig;
+}
+
 export type TabId =
   | "dashboard"
   | "server-detail"
@@ -362,10 +385,7 @@ export type TabId =
   | "documents"
   | "resource-groups"
   | "maintenance-windows"
-  | "window-detail"
   | "compliance"
-  | "executions"
-  | "live-monitor"
   | "calendar"
   | "relationship-graph"
   | "patch-preview";

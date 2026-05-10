@@ -9,7 +9,7 @@ import (
 )
 
 // Search performs a fuzzy search across instances, baselines, windows, and groups.
-func Search(db *database.DB, query string) ([]types.SearchResult, error) {
+func Search(db database.Store, query string) ([]types.SearchResult, error) {
 	if strings.TrimSpace(query) == "" {
 		return []types.SearchResult{}, nil
 	}

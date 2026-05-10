@@ -63,7 +63,7 @@ const NAV_TYPE_MAP: Record<string, { tab: TabId; contextKey?: string }> = {
   baseline: { tab: "baseline-detail", contextKey: "baselineId" },
   resource_group: { tab: "resource-groups" },
   maintenance_window: { tab: "maintenance-windows" },
-  execution: { tab: "executions" },
+  execution: { tab: "maintenance-windows" },
   task: { tab: "maintenance-windows" },
 };
 

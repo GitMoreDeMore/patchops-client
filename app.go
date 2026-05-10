@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	goruntime "runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -27,9 +28,9 @@ import (
 type App struct {
 	ctx     context.Context
 	mu      sync.Mutex
-	db      *database.DB
-	gateway *gateway.Gateway
-	aws     *aws.Client
+	db      database.Store
+	gateway gateway.Checker
+	aws     aws.AWSClient
 	syncer  *syncer.Syncer
 	monitor *monitor.Monitor
 }
@@ -847,6 +848,151 @@ func (a *App) GetComplianceDelta(executionId string) (*types.ComplianceDelta, er
 	return a.db.GetComplianceDelta(executionId)
 }
 
+// ─── Attention Items ─────────────────────────────────────────────────────────
+
+func (a *App) GetAttentionItems() ([]types.AttentionItem, error) {
+	cfg, _ := a.GetAttentionConfig()
+	var items []types.AttentionItem
+
+	// 1. Failed executions — individual since they're rare and actionable
+	if cfg.FailedExecutions.Enabled {
+		allExecs, _ := a.db.GetAllExecutionRecords()
+		windows, _ := a.db.GetAllMaintenanceWindows()
+		windowNames := map[string]string{}
+		for _, w := range windows {
+			windowNames[w.WindowID] = w.Name
+		}
+		lookback := cfg.FailedExecutions.LookbackDays
+		if lookback <= 0 {
+			lookback = 7
+		}
+		cutoff := time.Now().AddDate(0, 0, -lookback).Format(time.RFC3339)
+		var failedExecs []types.AttentionItem
+		for _, ex := range allExecs {
+			if ex.Status == "FAILED" && ex.StartTime >= cutoff {
+				wName := windowNames[ex.WindowID]
+				if wName == "" {
+					wName = ex.WindowID
+				}
+				failedExecs = append(failedExecs, types.AttentionItem{
+					ID:          "exec-failed-" + ex.WindowExecutionID,
+					Severity:    "critical",
+					Category:    "execution",
+					Title:       wName + " execution failed",
+					Description: "Failed on " + ex.StartTime[:10],
+					NavTab:      "maintenance-windows",
+					NavContext:  ex.WindowID + "|history|" + ex.WindowExecutionID,
+				})
+			}
+		}
+		if len(failedExecs) >= cfg.FailedExecutions.Threshold {
+			items = append(items, failedExecs...)
+		}
+	}
+
+	// 2. Non-compliant instances — grouped into summary items
+	patchStates, _ := a.db.GetAllPatchStates()
+	var ncCritCount, ncOtherCount, failedInstCount, totalFailedPatches, totalMissing, totalCritical int
+	for _, ps := range patchStates {
+		if ps.ComplianceStatus == "NON_COMPLIANT" {
+			totalMissing += ps.MissingCount
+			if ps.SeverityCounts.Critical > 0 {
+				ncCritCount++
+				totalCritical += ps.SeverityCounts.Critical
+			} else {
+				ncOtherCount++
+			}
+		}
+		if ps.FailedCount > 0 {
+			failedInstCount++
+			totalFailedPatches += ps.FailedCount
+		}
+	}
+	ncTotal := ncCritCount + ncOtherCount
+	if cfg.NonCompliant.Enabled && ncTotal >= cfg.NonCompliant.Threshold {
+		severity := "warning"
+		if ncCritCount > 0 {
+			severity = "critical"
+		}
+		desc := itoa(totalMissing) + " patches missing"
+		if totalCritical > 0 {
+			desc = itoa(totalCritical) + " critical, " + desc
+		}
+		title := itoa(ncTotal) + " instance"
+		if ncTotal > 1 {
+			title += "s are"
+		} else {
+			title += " is"
+		}
+		title += " non-compliant"
+		items = append(items, types.AttentionItem{
+			ID:          "compliance-summary",
+			Severity:    severity,
+			Category:    "compliance",
+			Title:       title,
+			Description: desc,
+			NavTab:      "compliance",
+			NavContext:  "NON_COMPLIANT",
+		})
+	}
+	if cfg.FailedPatches.Enabled && failedInstCount >= cfg.FailedPatches.Threshold {
+		title := itoa(failedInstCount) + " instance"
+		if failedInstCount > 1 {
+			title += "s have"
+		} else {
+			title += " has"
+		}
+		title += " failed patch installs"
+		items = append(items, types.AttentionItem{
+			ID:          "patch-failed-summary",
+			Severity:    "critical",
+			Category:    "patch",
+			Title:       title,
+			Description: itoa(totalFailedPatches) + " patches failed to install",
+			NavTab:      "compliance",
+			NavContext:  "FAILED",
+		})
+	}
+
+	// 3. Offline/stopped instances — grouped
+	if cfg.OfflineInstances.Enabled {
+		allInstances, _ := a.db.GetAllInstances()
+		var offlineCount int
+		for _, inst := range allInstances {
+			if inst.PingStatus == "Offline" || inst.State == "stopped" {
+				offlineCount++
+			}
+		}
+		if offlineCount >= cfg.OfflineInstances.Threshold {
+			title := itoa(offlineCount) + " instance"
+			if offlineCount > 1 {
+				title += "s are"
+			} else {
+				title += " is"
+			}
+			title += " offline"
+			items = append(items, types.AttentionItem{
+				ID:          "instance-offline-summary",
+				Severity:    "warning",
+				Category:    "instance",
+				Title:       title,
+				Description: "Stopped or SSM agent unreachable",
+				NavTab:      "compliance",
+				NavContext:  "OFFLINE",
+			})
+		}
+	}
+
+	if items == nil {
+		items = []types.AttentionItem{}
+	}
+	return items, nil
+}
+
+func itoa(n int) string {
+	return strconv.Itoa(n)
+}
+
 // ─── Search ───────────────────────────────────────────────────────────────────
 
 func (a *App) GlobalSearch(query string) ([]types.SearchResult, error) {
@@ -895,6 +1041,26 @@ func (a *App) GetSyncInterval() (int, error) {
 
 func (a *App) SetSyncInterval(seconds int) error {
 	return a.db.SetSettingInt("sync_interval_secs", seconds)
+}
+
+func (a *App) GetAttentionConfig() (types.AttentionConfig, error) {
+	raw := a.db.GetSetting("attention_config")
+	if raw == "" {
+		return types.DefaultAttentionConfig(), nil
+	}
+	var cfg types.AttentionConfig
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return types.DefaultAttentionConfig(), nil
+	}
+	return cfg, nil
+}
+
+func (a *App) SetAttentionConfig(cfg types.AttentionConfig) error {
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	return a.db.SetSetting("attention_config", string(data))
 }
 
 // ─── Live Monitor ─────────────────────────────────────────────────────────────

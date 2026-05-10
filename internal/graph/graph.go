@@ -11,7 +11,7 @@ import (
 
 // GetRelationships builds a graph centered on the given node ID.
 // Node IDs are prefixed: "instance:i-xxx", "baseline:pb-xxx", "window:mw-xxx", "group:name"
-func GetRelationships(db *database.DB, nodeID string) (types.GraphData, error) {
+func GetRelationships(db database.Store, nodeID string) (types.GraphData, error) {
 	parts := strings.SplitN(nodeID, ":", 2)
 	if len(parts) != 2 {
 		return types.GraphData{}, fmt.Errorf("invalid node ID format: %s", nodeID)
@@ -44,7 +44,7 @@ func GetRelationships(db *database.DB, nodeID string) (types.GraphData, error) {
 	return graph, nil
 }
 
-func buildInstanceGraph(db *database.DB, instanceID string, graph *types.GraphData) {
+func buildInstanceGraph(db database.Store, instanceID string, graph *types.GraphData) {
 	inst, err := db.GetInstance(instanceID)
 	if err != nil || inst == nil {
 		return
@@ -130,7 +130,7 @@ func buildInstanceGraph(db *database.DB, instanceID string, graph *types.GraphDa
 	}
 }
 
-func buildBaselineGraph(db *database.DB, baselineID string, graph *types.GraphData) {
+func buildBaselineGraph(db database.Store, baselineID string, graph *types.GraphData) {
 	baselines, _ := db.GetAllBaselines()
 	var bl *types.PatchBaseline
 	for _, b := range baselines {
@@ -171,7 +171,7 @@ func buildBaselineGraph(db *database.DB, baselineID string, graph *types.GraphDa
 	}
 }
 
-func buildWindowGraph(db *database.DB, windowID string, graph *types.GraphData) {
+func buildWindowGraph(db database.Store, windowID string, graph *types.GraphData) {
 	windows, _ := db.GetAllMaintenanceWindows()
 	var mw *types.MaintenanceWindow
 	for _, w := range windows {
@@ -277,7 +277,7 @@ func buildWindowGraph(db *database.DB, windowID string, graph *types.GraphData) 
 	}
 }
 
-func buildGroupGraph(db *database.DB, groupName string, graph *types.GraphData) {
+func buildGroupGraph(db database.Store, groupName string, graph *types.GraphData) {
 	groups, _ := db.GetAllResourceGroups()
 	var group *types.ResourceGroupDetail
 	for _, g := range groups {
@@ -339,7 +339,7 @@ func buildGroupGraph(db *database.DB, groupName string, graph *types.GraphData) 
 	}
 }
 
-func buildExecutionGraph(db *database.DB, executionID string, graph *types.GraphData) {
+func buildExecutionGraph(db database.Store, executionID string, graph *types.GraphData) {
 	// Center node is the execution
 	exec, _ := db.GetExecution(executionID)
 	if exec == nil {

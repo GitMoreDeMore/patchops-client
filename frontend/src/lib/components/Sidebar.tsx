@@ -8,6 +8,7 @@ interface Props {
   headerless?: boolean;
   collapsed?: boolean;
   onToggleCollapse?: () => void;
+  attentionCount?: number;
 }
 
 interface NavItem { id: TabId; label: string; icon: string }
@@ -17,9 +18,7 @@ const DEFAULT_NAV: NavItem[] = [
   { id: "compliance", label: "Compliance", icon: "shield" },
   { id: "patch-preview", label: "Patch Preview", icon: "eye" },
   { id: "maintenance-windows", label: "Maint. Windows", icon: "wrench" },
-  { id: "executions", label: "History", icon: "clock" },
   { id: "calendar", label: "Calendar", icon: "calendar" },
-  { id: "live-monitor", label: "Live Monitor", icon: "bolt" },
   { id: "baselines", label: "Baselines", icon: "clipboard" },
   { id: "documents", label: "Documents", icon: "file-text" },
   { id: "resource-groups", label: "Res. Groups", icon: "folder" },
@@ -86,7 +85,7 @@ function NavIcon({ icon }: { icon: string }) {
   );
 }
 
-export default function Sidebar({ activeTab, onNavigate, demoMode = false, headerless = false, collapsed = false, onToggleCollapse }: Props) {
+export default function Sidebar({ activeTab, onNavigate, demoMode = false, headerless = false, collapsed = false, onToggleCollapse, attentionCount = 0 }: Props) {
   const [items, setItems] = useState<NavItem[]>(loadOrder);
   const dragIdx = useRef<number | null>(null);
   const [dragOver, setDragOver] = useState<number | null>(null);
@@ -157,6 +156,9 @@ export default function Sidebar({ activeTab, onNavigate, demoMode = false, heade
             >
               <NavIcon icon={item.icon} />
               <span className="nav-label">{item.label}</span>
+              {item.id === "dashboard" && attentionCount > 0 && (
+                <span className="nav-badge">{attentionCount > 9 ? "9+" : attentionCount}</span>
+              )}
             </button>
           </li>
         ))}

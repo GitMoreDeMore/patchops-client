@@ -31,16 +31,16 @@ type EmitFunc func(event string, data interface{})
 
 // Syncer handles background AWS data synchronization.
 type Syncer struct {
-	db      *database.DB
-	aws     *awsclient.Client
-	gateway *gateway.Gateway
+	db      database.Store
+	aws     awsclient.AWSClient
+	gateway gateway.Checker
 	emit    EmitFunc
 	mu      sync.Mutex
 	running bool
 }
 
 // New creates a new Syncer.
-func New(db *database.DB, aws *awsclient.Client, gw *gateway.Gateway, emit EmitFunc) *Syncer {
+func New(db database.Store, aws awsclient.AWSClient, gw gateway.Checker, emit EmitFunc) *Syncer {
 	return &Syncer{
 		db:      db,
 		aws:     aws,
@@ -988,7 +988,7 @@ func (s *Syncer) syncExecutionTaskHierarchy(ctx context.Context) {
 		// Skip completed executions that already have tasks synced
 		terminal := exec.Status == "SUCCESS" || exec.Status == "FAILED" ||
 			exec.Status == "TIMED_OUT" || exec.Status == "CANCELLED"
-		if terminal && database.HasCompletedExecutionTasks(s.db, exec.WindowExecutionID) {
+		if terminal && s.db.HasCompletedExecutionTasks(exec.WindowExecutionID) {
 			continue
 		}
 
